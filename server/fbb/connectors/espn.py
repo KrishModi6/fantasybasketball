@@ -606,7 +606,9 @@ class EspnConnector(LeagueConnector):
         from ..schedule import build_matchup_periods, espn_matchup_periods
 
         # ESPN's matchup periods list the weeks they cover; the engine needs their days.
-        days = espn_matchup_periods(sched, settings.matchup_periods) if settings.matchup_periods else None
+        # ESPN's season can end before the NBA's (2026-27: Apr 4, a week early); its last scoring day says where.
+        final = int(status.get("finalScoringPeriod") or 0) or None
+        days = espn_matchup_periods(sched, settings.matchup_periods, final) if settings.matchup_periods else None
         if days is None:
             if settings.matchup_periods:
                 log.warning("ESPN's calendar doesn't match the NBA schedule's weeks; using the default calendar")

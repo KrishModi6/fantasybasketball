@@ -36,21 +36,27 @@ def game_state(sched: ProSchedule, period: int, team: str, at: datetime | None) 
     return "final" if at >= window[1] else None
 
 
-def week_units(sched: ProSchedule, light_share: float = LIGHT_WEEK_SHARE) -> list[list[int]]:
+def week_units(sched: ProSchedule, light_share: float = LIGHT_WEEK_SHARE,
+               last_period: int | None = None) -> list[list[int]]:
     """Group scoring periods (days) into fantasy weeks the way ESPN builds its calendar.
 
     Week 1 runs from opening night to the first Sunday, then weeks run Monday to Sunday. Back-to-back
-    weeks that are each light on games (fewer team-games than ``light_share`` of a typical week), such
-    as the All-Star break or the NBA Cup knockout round, form a single week, and a short, light final
-    week joins the one before it. A lone light week stays on its own. This reproduces ESPN's own
-    matchup dates for 2018-19 through 2023-24 and its week count for 2026-27; ESPN's matchup periods
-    are numbered lists of these weeks.
+    weeks that are each light on games (fewer team-games than ``light_share`` of a typical week), as
+    around the All-Star break, form a single week, and a short, light final week joins the one before
+    it. A lone light week stays on its own, and so do December's: the NBA Cup's knockout weeks are
+    light too, but ESPN keeps them as separate weeks (2026-27: Matchup 7 is Nov 30 - Dec 6 and Matchup 8
+    Dec 7 - 13). ``last_period`` is ESPN's last scoring day (its finalScoringPeriod), when its season
+    ends before the NBA's, as 2026-27's does on Apr 4, a week before the NBA's last games. This
+    reproduces ESPN's own matchup dates for 2018-19 through 2021-22 and 2026-27, and its week counts for
+    2022-23 and 2023-24; ESPN's matchup periods are numbered lists of these weeks.
     """
     if not sched.period_dates:
         return []
     weeks: list[list[int]] = []
     current: list[int] = []
     for p in sorted(sched.period_dates):
+        if last_period and p > last_period:
+            break
         current.append(p)
         if sched.period_dates[p].weekday() == 6:  # Sunday closes a week
             weeks.append(current)
@@ -63,7 +69,8 @@ def week_units(sched: ProSchedule, light_share: float = LIGHT_WEEK_SHARE) -> lis
     if not weeks:
         return []
     load = [sum(len(sched.games.get(p, ())) for p in w) for w in weeks]
-    light = [n < light_share * median(load) for n in load]
+    december = [any(sched.period_dates[p].month == 12 for p in w) for w in weeks]
+    light = [n < light_share * median(load) and not dec for n, dec in zip(load, december)]
     units: list[list[int]] = []
     i = 0
     while i < len(weeks):
@@ -78,14 +85,16 @@ def week_units(sched: ProSchedule, light_share: float = LIGHT_WEEK_SHARE) -> lis
     return units
 
 
-def espn_matchup_periods(sched: ProSchedule, espn_weeks: dict[int, list[int]]) -> dict[int, list[int]] | None:
+def espn_matchup_periods(sched: ProSchedule, espn_weeks: dict[int, list[int]],
+                         last_period: int | None = None) -> dict[int, list[int]] | None:
     """Turn ESPN's matchup periods into days.
 
     ESPN lists each matchup period as the numbered weeks it covers ({3: [3], 20: [20, 21]}), not as
-    days. Returns None if ESPN counts a different number of weeks than the NBA schedule gives, so the
-    caller can build the calendar itself instead.
+    days. ``last_period`` is ESPN's last scoring day, if it gives one. Returns None if ESPN counts a
+    different number of weeks than the NBA schedule gives, so the caller can build the calendar itself
+    instead.
     """
-    units = week_units(sched)
+    units = week_units(sched, last_period=last_period)
     needed = max((w for ws in espn_weeks.values() for w in ws), default=0)
     if not units or needed != len(units):
         return None

@@ -1429,7 +1429,7 @@ def test_espn_matchups_match_real_seasons():
         if name.startswith("_"):
             continue
         weeks = {int(k): v for k, v in season["espn_weeks"].items()}
-        days = espn_matchup_periods(_calendar(season), weeks)
+        days = espn_matchup_periods(_calendar(season), weeks, season.get("final_period"))
         assert days is not None, f"{name}: a different number of weeks than ESPN's calendar"
         assert len(days) == len(weeks)
         for mp, (first, last) in season["espn_days"].items():
@@ -1442,16 +1442,26 @@ def test_espn_matchups_2026_27_calendar():
     import json
     from pathlib import Path
 
-    from fbb.schedule import espn_matchup_periods
+    from fbb.schedule import build_matchup_periods, espn_matchup_periods
 
     season = json.loads((Path(__file__).parent / "data" / "espn_calendars.json").read_text())["2026-27"]
     sched = _calendar(season)
-    days = espn_matchup_periods(sched, {int(k): v for k, v in season["espn_weeks"].items()})
+    weeks = {int(k): v for k, v in season["espn_weeks"].items()}
+    days = espn_matchup_periods(sched, weeks, season["final_period"])
     span = lambda mp: (sched.period_dates[days[mp][0]], sched.period_dates[days[mp][-1]])  # noqa: E731
+    # ESPN's own dates (a league's schedule page, 2026-11-28).
     assert span(1) == (dt.date(2026, 10, 20), dt.date(2026, 10, 25))  # opening night to the first Sunday
-    assert span(7) == (dt.date(2026, 11, 30), dt.date(2026, 12, 13))  # NBA Cup knockout weeks, merged
-    assert span(17) == (dt.date(2027, 2, 15), dt.date(2027, 2, 28))  # All-Star break, merged
-    assert span(21) == (dt.date(2027, 3, 29), dt.date(2027, 4, 11))  # final two-week playoff round
+    assert span(7) == (dt.date(2026, 11, 30), dt.date(2026, 12, 6))  # NBA Cup knockout weeks stay apart
+    assert span(8) == (dt.date(2026, 12, 7), dt.date(2026, 12, 13))
+    assert span(17) == (dt.date(2027, 2, 8), dt.date(2027, 2, 14))
+    assert span(18) == (dt.date(2027, 2, 15), dt.date(2027, 2, 28))  # All-Star break, merged
+    assert span(19) == (dt.date(2027, 3, 1), dt.date(2027, 3, 7))
+    assert span(20) == (dt.date(2027, 3, 8), dt.date(2027, 3, 21))  # two-week playoff rounds
+    assert span(21) == (dt.date(2027, 3, 22), dt.date(2027, 4, 4))  # ESPN ends a week before the NBA
+    # Without ESPN's last scoring day the NBA's last week is one too many, so the default calendar steps in,
+    # and it comes out the same.
+    assert espn_matchup_periods(sched, weeks) is None
+    assert build_matchup_periods(sched, 19, [2, 2]) == days
 
 
 def test_espn_matchups_fall_back_when_weeks_disagree():
