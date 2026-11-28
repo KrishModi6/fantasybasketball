@@ -6,7 +6,7 @@ Run at 7:30 AM and 6:30 PM US Eastern on AWS by the Lambda function courtside-da
      scripts/backtest_sims.py does for past seasons, and upload them to s3://<bucket>/sims/inputs/;
   2. score the pool of synthetic leagues already played through those weeks (win odds against who won,
      80% ranges against the real scores) into sims/daily/<season>/<day>.json and latest.json;
-  3. add a new batch of leagues to the pool, sized so the runs spend about BUDGET_GBS of Lambda each.
+  3. add a new batch of leagues to the pool, sized so the runs spend about budget(day) of Lambda each.
      They run in the background, Lambda queueing what it can't run at once, and the next run scores them.
 The pool belongs to the weeks finished (run daily-<season>-w<weeks>): every run until the next week ends adds
 leagues the earlier ones didn't play, so the numbers get steadier through the week. When a week ends a new
@@ -24,7 +24,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import boto3
@@ -42,6 +42,11 @@ FUNCTION = "courtside-sims"
 # About $60 a month of Lambda at list price: 2 runs a day of 75,000 GB-seconds, $0.0000133334 per GB-second
 # (37,500, about $30 a month, from 2026-11-14 to 2026-11-28; 25,000 for the first run, 6:30 PM on 2026-11-14).
 BUDGET_GBS = 75_000
+# From STEP_DOWN (US Eastern) runs go back to LATER_BUDGET_GBS, about $30 a month, so the project's credits
+# last past 2027-03-31: on the free plan the project closes when they run out. $188.86 on 2026-11-28 leaves
+# about $76 on Feb 1 and about $30 on Mar 31 (docs/AWS.md, section 4, Cost).
+STEP_DOWN = date(2027, 2, 1)
+LATER_BUDGET_GBS = 37_500
 # What one league costs per finished week at the app's 10,000 draws: 3,008 MB times its share of an
 # invocation's billed time. Measured on courtside-sims on 2026-11-14 with 2 leagues an invocation in week 3:
 # 6.7 cold, 6.1 warm (docs/AWS.md, section 4). Check it against real runs' REPORT lines now and then.
@@ -55,9 +60,14 @@ PER_INVOCATION = 2  # one process per league: 3,008 MB of Lambda is about 1.7 vC
 WAIT = 13 * 60  # seconds to wait for a new pool's first slice; an invocation stops at 15 minutes
 
 
-def batch(weeks: int) -> int:
-    """How many leagues a run adds, so a run costs about BUDGET_GBS whatever the week."""
-    return max(LEAGUES, int(BUDGET_GBS / (GBS_PER_LEAGUE_WEEK * max(weeks, 1))))
+def budget(day: date) -> int:
+    """The GB-seconds a run on ``day`` (US Eastern) may spend."""
+    return BUDGET_GBS if day < STEP_DOWN else LATER_BUDGET_GBS
+
+
+def batch(weeks: int, gbs: int = BUDGET_GBS) -> int:
+    """How many leagues a run adds, so a run costs about ``gbs`` whatever the week."""
+    return max(LEAGUES, int(gbs / (GBS_PER_LEAGUE_WEEK * max(weeks, 1))))
 
 
 def _played(s3, bucket: str, run: str) -> set[int]:
@@ -95,7 +105,8 @@ def check(session: boto3.Session, bucket: str, season: int, leagues: int | None 
         return None
     with gzip.open(path, "rt", encoding="utf-8") as f:
         weeks = int(json.load(f)["weeks"])
-    day = datetime.now(EASTERN).date().isoformat()
+    today = datetime.now(EASTERN).date()
+    day = today.isoformat()
     run = f"daily-{season}-w{weeks}"
     s3 = session.client("s3")
     # Retries with backoff when Lambda is busy: the project runs at most 10 functions at once.
@@ -103,7 +114,7 @@ def check(session: boto3.Session, bucket: str, season: int, leagues: int | None 
     s3.upload_file(str(path), bucket, f"sims/inputs/{path.name}")
     played = _played(s3, bucket, run)
     start = max(played, default=-1) + 1
-    todo = range(start, min(start + (leagues or batch(weeks)), MAX_LEAGUES))
+    todo = range(start, min(start + (leagues or batch(weeks, budget(today))), MAX_LEAGUES))
     if not played:  # a new pool: play its first leagues now, so this run has numbers to report
         first, todo = range(todo.start, min(todo.start + FIRST_SLICE, todo.stop)), range(min(todo.start + FIRST_SLICE, todo.stop), todo.stop)
         _send(lam, run, season, first)

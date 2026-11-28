@@ -67,6 +67,7 @@ def _sent(lam) -> list[int]:
 
 def test_batch_is_sized_to_the_budget():
     assert D.batch(1) == int(D.BUDGET_GBS / D.GBS_PER_LEAGUE_WEEK)
+    assert D.batch(5, D.LATER_BUDGET_GBS) == int(D.LATER_BUDGET_GBS / (D.GBS_PER_LEAGUE_WEEK * 5))
     assert D.batch(19) < D.batch(3) < D.batch(1)
     assert D.batch(10_000) == D.LEAGUES
 
@@ -113,3 +114,26 @@ def test_a_first_slice_that_doesnt_finish_fails_the_run(season):
     with pytest.raises(RuntimeError, match="finished in time"):
         D.check(FakeSession(s3, lam), "b", 2027, leagues=10, deadline=0.0001)
     assert ("report",) not in lam.calls
+
+
+def test_the_budget_steps_down_on_its_date():
+    from datetime import date, timedelta
+
+    assert D.budget(date(2026, 11, 28)) == D.BUDGET_GBS
+    assert D.budget(D.STEP_DOWN - timedelta(days=1)) == D.BUDGET_GBS
+    assert D.budget(D.STEP_DOWN) == D.LATER_BUDGET_GBS == D.BUDGET_GBS // 2
+    assert D.budget(date(2027, 3, 31)) == D.LATER_BUDGET_GBS
+
+
+def test_a_run_after_the_step_down_adds_the_smaller_batch(season, monkeypatch):
+    from datetime import datetime
+
+    class After(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2027, 2, 1, 7, 30, tzinfo=tz)
+
+    monkeypatch.setattr(D, "datetime", After)
+    s3 = FakeS3([f"sims/results/daily-2027-w3/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(4)])
+    lam = FakeLambda(s3)
+    assert D.check(FakeSession(s3, lam), "b", 2027)["added"] == D.batch(3, D.LATER_BUDGET_GBS)
