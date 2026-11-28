@@ -307,7 +307,8 @@ checks the app as shipped against this season's finished matchup weeks:
 4. The function's log (`/aws/lambda/courtside-daily-prep`) ends with one line of headline numbers.
 
 The batch is sized to a budget (since 2026-11-14): `BUDGET_GBS` = 75,000 GB-seconds a run since
-2026-11-28 (37,500 before that, and 25,000 for the first run, 6:30 PM on 2026-11-14), divided by what a
+2026-11-28 (37,500 before that, and 25,000 for the first run, 6:30 PM on 2026-11-14), stepping down to
+`LATER_BUDGET_GBS` = 37,500 from `STEP_DOWN` (2027-02-01, US Eastern) so the credits last, divided by what a
 league costs, `GBS_PER_LEAGUE_WEEK` per finished week (6.5, measured; see Cost), so about 11,500 leagues
 a run after week 1 and about 600 by week 19, never fewer than 32. Each league simulates every
 matchup with 10,000 draws, as the app does (the study uses 2,000). A pool stops growing at 100,000
@@ -392,8 +393,12 @@ leagues. Later that night the user raised it to 37,500 a run, about $30 a month 
 was billed). On 2026-11-28 the user doubled it to 75,000 a run: about 150,000 GB-seconds a day, $2.00
 a day and $60 a month at list price. That is about 4.5 million GB-seconds a month, and the free
 allowance covers 400,000 of them (it does apply on this plan: October's 129,000 GB-seconds cost
-nothing), so the credits go down about $55 a month. Check the credits' balance against that pace
-(`aws freetier get-account-plan-state`): on the free plan the project closes when they run out. `GBS_PER_LEAGUE_WEEK` comes from two
+nothing), so the credits go down about $55 a month. On the free plan the project closes when they run
+out, and at that pace the $188.86 left on 2026-11-28 would have lasted only to about 2027-03-10. So from
+2027-02-01 the budget steps back to 37,500 a run (about $25 a month of credits), which leaves about $76 on
+Feb 1 and about $30 on 2027-03-31. Check the balance against that pace now and then
+(`aws freetier get-account-plan-state`, signed in as `courtside`); to move the date, change `STEP_DOWN` in
+`daily_sims.py` and redeploy `courtside-daily-prep`. `GBS_PER_LEAGUE_WEEK` comes from two
 2-league canaries on 2026-11-14 in
 week 3, at 10,000 draws: 13.6 s billed cold and 12.4 s warm at 2.94 GB, so 6.7 and 6.1 GB-seconds a
 league-week (the first estimate, 9.5, would have spent about $14 a month). If a run's REPORT lines in
