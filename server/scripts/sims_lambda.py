@@ -62,8 +62,9 @@ def _exists(s3, key: str) -> bool:
         return False
 
 
-def _results(s3, run: str) -> list[dict]:
-    """Every league of a run. The daily check's pool reaches thousands of files, so they're read 32 at a time."""
+def _each(s3, run: str):
+    """Every league of a run, one at a time in file order. The daily check's pool reaches tens of
+    thousands of files, so they're read 32 at a time."""
     from concurrent.futures import ThreadPoolExecutor
 
     keys = []
@@ -71,7 +72,11 @@ def _results(s3, run: str) -> list[dict]:
         keys.extend(o["Key"] for o in page.get("Contents", []))
     read = lambda k: json.loads(gzip.decompress(s3.get_object(Bucket=BUCKET, Key=k)["Body"].read()))  # noqa: E731
     with ThreadPoolExecutor(32) as pool:
-        return list(pool.map(read, sorted(keys)))
+        yield from pool.map(read, sorted(keys))
+
+
+def _results(s3, run: str) -> list[dict]:
+    return list(_each(s3, run))
 
 
 def _merge(s3, run: str) -> dict:
@@ -85,7 +90,13 @@ def _report(s3, run: str, season: int, day: str) -> dict:
     """The daily check: how the app's odds and ranges did over this season's finished weeks."""
     from scripts import backtest_sims as B
 
-    s = B.summarize(_results(s3, run))
+    # Each league's weekly rows go straight into columns, so the report's memory stays small however
+    # big the pool grows (as whole files, 18,746 leagues of week 4 took 1.4 GB of the 3,008 MB).
+    weekly, leagues = B.WeeklyRows(), []
+    for lg in _each(s3, run):
+        weekly.add(lg)
+        leagues.append({k: lg[k] for k in ("season", "league", "odds", "outcome")})
+    s = B.summarize(leagues, weekly)
     w = s["weekly"]["app"]
     s["headline"] = {"day": day, "season": season, "leagues": s["leagues"], "weeks": len(w["by_week"]),
                      "matchups": w["matchups"], "brier": w["p_mc"]["brier"], "logloss": w["p_mc"]["logloss"],

@@ -42,3 +42,24 @@ def test_summary_of_a_season_in_progress_goes_week_by_week():
     assert by_week[2]["favourites_won"] == 0.5
     assert by_week[2]["range80"] == 0.75
     assert s["season"] == {}  # no playoff odds to check until the season is over
+
+
+def test_summary_from_streamed_columns_matches_whole_leagues():
+    """The daily report feeds leagues to WeeklyRows one at a time and keeps only their small fields;
+    the numbers must be the ones summarize() gives when handed the whole leagues."""
+    import json
+
+    def league(n: int, shift: float) -> dict:
+        weekly = [dict(_row(mp, a, 0.3 + 0.1 * a + shift, 480 + 20 * a + shift, 500 - mp), cfg=cfg)
+                  for cfg in ("base", "app") for mp in (1, 2) for a in (1, 3)]
+        return {"season": 2027, "league": n, "weekly": weekly, "odds": [], "outcome": None}
+
+    leagues = [league(n, n / 10) for n in range(4)] + [league(2, 0.05)]  # league 2 again: the later one counts
+    weekly = B.WeeklyRows()
+    for lg in leagues:
+        weekly.add(lg)
+    small = [{k: lg[k] for k in ("season", "league", "odds", "outcome")} for lg in leagues]
+    streamed = B.summarize(small, weekly)
+    assert json.dumps(streamed) == json.dumps(B.summarize(leagues))
+    assert streamed["leagues"] == 4 and streamed["weekly"]["app"]["matchups"] == 16
+    assert list(streamed["weekly"]) == ["base", "app"]
