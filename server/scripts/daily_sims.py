@@ -39,15 +39,17 @@ from scripts import backtest_sims as B  # noqa: E402
 from scripts.push_tracking_s3 import BAD_CREDENTIALS, credentials_hint, default_bucket  # noqa: E402
 
 FUNCTION = "courtside-sims"
-# About $30 a month of Lambda at list price: 2 runs a day of 37,500 GB-seconds, $0.0000133334 per GB-second
-# (25,000, about $20 a month, for the first run, 6:30 PM on 2026-11-14).
-BUDGET_GBS = 37_500
+# About $60 a month of Lambda at list price: 2 runs a day of 75,000 GB-seconds, $0.0000133334 per GB-second
+# (37,500, about $30 a month, from 2026-11-14 to 2026-11-28; 25,000 for the first run, 6:30 PM on 2026-11-14).
+BUDGET_GBS = 75_000
 # What one league costs per finished week at the app's 10,000 draws: 3,008 MB times its share of an
 # invocation's billed time. Measured on courtside-sims on 2026-11-14 with 2 leagues an invocation in week 3:
 # 6.7 cold, 6.1 warm (docs/AWS.md, section 4). Check it against real runs' REPORT lines now and then.
 GBS_PER_LEAGUE_WEEK = 6.5
 LEAGUES = 32  # the fewest a run adds
-MAX_LEAGUES = 20_000  # the largest a pool grows, so its report stays well inside courtside-sims' 15 minutes
+# The largest a pool grows. A week's pool holds about 14 runs' batches (about 160,000 league-weeks), so this
+# only stops week 1's; the report reads 11,530 leagues of week 5 in under a minute with about 200 MB.
+MAX_LEAGUES = 100_000
 FIRST_SLICE = 64  # a new pool's leagues played and scored before the run's report
 PER_INVOCATION = 2  # one process per league: 3,008 MB of Lambda is about 1.7 vCPUs
 WAIT = 13 * 60  # seconds to wait for a new pool's first slice; an invocation stops at 15 minutes
