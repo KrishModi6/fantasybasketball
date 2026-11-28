@@ -306,12 +306,15 @@ checks the app as shipped against this season's finished matchup weeks:
    and the next run's report includes them.
 4. The function's log (`/aws/lambda/courtside-daily-prep`) ends with one line of headline numbers.
 
-The batch is sized to a budget (since 2026-11-14): `BUDGET_GBS` = 37,500 GB-seconds a run (25,000
-for the first run, 6:30 PM on 2026-11-14), divided by what a league costs, `GBS_PER_LEAGUE_WEEK` per finished week (6.5,
-measured; see Cost), so about 5,800 leagues a run after week 1 and about 300 by week 19, never fewer
-than 32. Each league simulates every
-matchup with 10,000 draws, as the app does (the study uses 2,000). A pool stops growing at 20,000
-leagues, which keeps its report well inside 15 minutes.
+The batch is sized to a budget (since 2026-11-14): `BUDGET_GBS` = 75,000 GB-seconds a run since
+2026-11-28 (37,500 before that, and 25,000 for the first run, 6:30 PM on 2026-11-14), divided by what a
+league costs, `GBS_PER_LEAGUE_WEEK` per finished week (6.5, measured; see Cost), so about 11,500 leagues
+a run after week 1 and about 600 by week 19, never fewer than 32. Each league simulates every
+matchup with 10,000 draws, as the app does (the study uses 2,000). A pool stops growing at 100,000
+leagues, which only week 1's pool reaches. The report reads the pool one file at a time into columns
+of numbers (`WeeklyRows` in `backtest_sims.py`), so its memory stays small: 11,530 leagues of week 5
+took about 200 MB and under a minute. Until 2026-11-28 it kept every file whole, and 18,746 leagues of
+week 4 used 1.4 GB of the 3,008 MB, which is why pools were capped at 20,000.
 
 When a week ends the weeks change, so a new pool starts: that run plays the first 64 leagues, waits for
 them, reports, then sends the rest of its batch. Before the first week ends there is nothing to score,
@@ -344,7 +347,7 @@ arm64.
   season's.
 - **Timing**: about 40 s on 2026-11-01 (week 1; prep about 25 s of it), at most 431 MB used. A full
   season's prep took 14 s on the PC. Only a new pool's first 64 leagues are waited for; they get what's
-  left of the function's 15 minutes minus 90 s for the report. The rest of a batch, about 24 minutes of
+  left of the function's 15 minutes minus 90 s for the report. The rest of a batch, about 45 minutes of
   work on 9 of the project's 10 slots, runs after the function has finished.
 - **Retries**: if Lambda is busy (the project runs at most 10 functions at once, and this one holds
   one of them) the calls back off and retry. If a run fails, Lambda runs it once more a minute or two
@@ -383,12 +386,14 @@ so the bill may show less, if this plan gets that allowance. The daily check run
 playoff odds. At 32 leagues and 2,000 draws it cost 8 cents for the first two weeks of November, so
 on 2026-11-14 it moved to the budget above: 2 runs a day of about 25,000 GB-seconds, $20 a month.
 The first such run (6:30 PM that day, week 3) billed 25,244 GB-seconds in `courtside-sims` for 1,282
-leagues. Later that night the user raised it to 37,500 a run: about 75,000 GB-seconds a day, $1.00 a
-day and $30 a month at list price. That is about 2.3 million GB-seconds a month, and the free
-allowance covers about a sixth (it does apply on this plan: October's 129,000 GB-seconds cost
-nothing), so the credits go down about $25 a month. At that pace $140 of credits leaves about $28
-on 2027-03-31 and lasts to about the end of April, when the free plan ends. In week 4 a pool reaches
-20,000 leagues before the week ends, so that week spends a little less. `GBS_PER_LEAGUE_WEEK` comes from two
+leagues. Later that night the user raised it to 37,500 a run, about $30 a month at list price. From
+2026-11-15 to 2026-11-28 each run billed about 36,200 GB-seconds in `courtside-sims` (1.04 million in
+14 days, $13.85 at list price; the free allowance covered the rest of the difference, so about $10
+was billed). On 2026-11-28 the user doubled it to 75,000 a run: about 150,000 GB-seconds a day, $2.00
+a day and $60 a month at list price. That is about 4.5 million GB-seconds a month, and the free
+allowance covers 400,000 of them (it does apply on this plan: October's 129,000 GB-seconds cost
+nothing), so the credits go down about $55 a month. Check the credits' balance against that pace
+(`aws freetier get-account-plan-state`): on the free plan the project closes when they run out. `GBS_PER_LEAGUE_WEEK` comes from two
 2-league canaries on 2026-11-14 in
 week 3, at 10,000 draws: 13.6 s billed cold and 12.4 s warm at 2.94 GB, so 6.7 and 6.1 GB-seconds a
 league-week (the first estimate, 9.5, would have spent about $14 a month). If a run's REPORT lines in

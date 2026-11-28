@@ -43,6 +43,7 @@ import json
 import math
 import sys
 import time
+from array import array
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -666,24 +667,73 @@ def report(paths: list[Path], out: Path | None = None) -> dict:
     return summary
 
 
-def summarize(leagues: list[dict]) -> dict:
+class WeeklyRows:
+    """The weekly rows summarize() reads, kept as columns of numbers rather than one dict per matchup.
+
+    As dicts a league costs about 13 KB a finished week, so the daily check's report on a pool of
+    tens of thousands of leagues would outgrow courtside-sims' 3,008 MB; as columns it's about 1 KB.
+    ``add`` takes one league's results at a time, so a report can read its files without keeping them."""
+
+    COLS = ("p_mc", "p_norm", "real_a", "real_b", "m_p10", "m_p90") + tuple(
+        f"{c}_{t}" for c in ("pit", "mean", "norm_mean", "norm_sd", "starts", "real_starts") for t in "ab")
+
+    def __init__(self) -> None:
+        self.cfgs: dict[str, dict] = {}
+
+    def add(self, league: dict) -> None:
+        for r in league["weekly"]:
+            c = self.cfgs.get(r["cfg"])
+            if c is None:
+                c = self.cfgs[r["cfg"]] = {"index": {}, **{k: array("d") for k in (*self.COLS, "q_a", "q_b")}}
+            key = (league["season"], league["league"], r["mp"], r["a"])
+            i = c["index"].get(key)
+            if i is None:  # a repeated matchup replaces the earlier one, as it did when rows were dicts
+                c["index"][key] = len(c["p_mc"])
+                for k in self.COLS:
+                    c[k].append(r[k])
+                c["q_a"].extend(r["q_a"])
+                c["q_b"].extend(r["q_b"])
+            else:
+                for k in self.COLS:
+                    c[k][i] = r[k]
+                c["q_a"][5 * i:5 * i + 5] = array("d", r["q_a"])
+                c["q_b"][5 * i:5 * i + 5] = array("d", r["q_b"])
+
+    def columns(self, cfg: str, common: list[tuple]) -> dict[str, np.ndarray]:
+        """``cfg``'s rows for the matchups in ``common``, in that order; team columns interleave a and b."""
+        c = self.cfgs[cfg]
+        idx = np.fromiter((c["index"][k] for k in common), dtype=np.int64, count=len(common))
+        col = lambda k: np.frombuffer(c[k], dtype=np.float64)[idx]  # noqa: E731
+        out = {k: col(k) for k in self.COLS[:6]}
+        for k in ("pit", "mean", "norm_mean", "norm_sd", "starts", "real_starts", "real"):
+            out[k] = np.column_stack([col(f"{k}_a"), col(f"{k}_b")]).ravel()
+        q = [np.frombuffer(c[f"q_{t}"], dtype=np.float64).reshape(-1, 5)[idx] for t in "ab"]
+        out["q"] = np.stack(q, axis=1).reshape(-1, 5)
+        return out
+
+
+def summarize(leagues: list[dict], weekly: WeeklyRows | None = None) -> dict:
+    """The study's (and the daily check's) numbers. ``weekly``, when given, holds the leagues' weekly
+    rows already, and ``leagues`` needs only each league's season, league, odds and outcome."""
     rng = np.random.default_rng(0)
     summary: dict = {"leagues": len({(lg["season"], lg["league"]) for lg in leagues}), "seasons": sorted({lg["season"] for lg in leagues}), "weekly": {}, "season": {}}
 
     # Weekly odds and ranges.
-    rows = [dict(r, season=lg["season"], league=lg["league"]) for lg in leagues for r in lg["weekly"]]
-    cfgs = list(dict.fromkeys(r["cfg"] for r in rows))
+    if weekly is None:
+        weekly = WeeklyRows()
+        for lg in leagues:
+            weekly.add(lg)
+    cfgs = list(weekly.cfgs)
     # Compare every config on the matchups all of them forecast, in the same order.
-    by_cfg = {cfg: {(r["season"], r["league"], r["mp"], r["a"]): r for r in rows if r["cfg"] == cfg} for cfg in cfgs}
-    common = sorted(set.intersection(*(set(d) for d in by_cfg.values())))
+    common = sorted(set.intersection(*(set(c["index"]) for c in weekly.cfgs.values())))
     base_err = None
     for cfg in cfgs:
-        rs = [by_cfg[cfg][k] for k in common]
-        y = np.array([1.0 if r["real_a"] > r["real_b"] else (0.5 if r["real_a"] == r["real_b"] else 0.0) for r in rs])
-        grp = np.array([r["season"] * 100 + r["mp"] for r in rs])
-        res = {"matchups": len(rs)}
+        col = weekly.columns(cfg, common)
+        y = np.where(col["real_a"] > col["real_b"], 1.0, np.where(col["real_a"] == col["real_b"], 0.5, 0.0))
+        grp = np.array([k[0] * 100 + k[2] for k in common])
+        res = {"matchups": len(common)}
         for key in ("p_mc", "p_norm"):
-            p = np.array([r[key] for r in rs])
+            p = col[key]
             brier = (p - y) ** 2
             ll = -(y * np.log(np.clip(p, 1e-4, 1)) + (1 - y) * np.log(np.clip(1 - p, 1e-4, 1)))
             res[key] = {"brier": float(brier.mean()), "logloss": float(ll.mean()),
@@ -700,10 +750,10 @@ def summarize(leagues: list[dict]) -> dict:
                 res[key]["logloss_vs_base"] = float(d.mean())
                 res[key]["logloss_vs_base_ci"] = _bootstrap(lambda i: d[i].mean(), grp, rng)
         # Each team's score against its simulated distribution.
-        pit = np.array([r[f"pit_{t}"] for r in rs for t in "ab"])
+        pit = col["pit"]
         grp2 = np.repeat(grp, 2)
-        q = np.array([r[f"q_{t}"] for r in rs for t in "ab"])
-        real = np.array([r[f"real_{t}"] for r in rs for t in "ab"])
+        q = col["q"]
+        real = col["real"]
         inside80 = (real >= q[:, 0]) & (real <= q[:, 4])
         res["range80"] = {"coverage": float(inside80.mean()),
                           "ci": _bootstrap(lambda i: inside80[i].mean(), grp2, rng),
@@ -711,19 +761,19 @@ def summarize(leagues: list[dict]) -> dict:
         res["range50"] = float(((real >= q[:, 1]) & (real <= q[:, 3])).mean())
         res["pit_deciles"] = np.histogram(pit, np.linspace(0, 1, 11))[0].tolist()
         res["pit_sd"] = float(pit.std())  # 0.289 when calibrated
-        mean = np.array([r[f"mean_{t}"] for r in rs for t in "ab"])
+        mean = col["mean"]
         res["bias_pts"] = float((real - mean).mean())
         res["bias_pct"] = float((real - mean).mean() / real.mean())
-        res["starts"] = {"sim": float(np.mean([r[f"starts_{t}"] for r in rs for t in "ab"])),
-                         "real": float(np.mean([r[f"real_starts_{t}"] for r in rs for t in "ab"]))}
-        m_in = np.array([(r["real_a"] - r["real_b"] >= r["m_p10"]) and (r["real_a"] - r["real_b"] <= r["m_p90"]) for r in rs])
+        res["starts"] = {"sim": float(np.mean(col["starts"])), "real": float(np.mean(col["real_starts"]))}
+        margin = col["real_a"] - col["real_b"]
+        m_in = (margin >= col["m_p10"]) & (margin <= col["m_p90"])
         res["margin80"] = float(m_in.mean())
-        nm = np.array([r[f"norm_mean_{t}"] for r in rs for t in "ab"])
-        ns = np.array([r[f"norm_sd_{t}"] for r in rs for t in "ab"])
+        nm = col["norm_mean"]
+        ns = col["norm_sd"]
         res["norm_range80"] = float((np.abs(real - nm) <= 1.2816 * ns).mean())
         # Week by week, for the season in progress.
-        p_mc = np.array([r["p_mc"] for r in rs])
-        mps = np.array([r["mp"] for r in rs])
+        p_mc = col["p_mc"]
+        mps = np.array([k[2] for k in common])
         called = (p_mc != 0.5) & (y != 0.5)
         res["by_week"] = {}
         for mp in sorted(set(mps.tolist())):
