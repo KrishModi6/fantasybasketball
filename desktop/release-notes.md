@@ -1,6 +1,11 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 0.6.8
+## What's new in 0.6.9
+
+- **Next week is one week, not two.** Courtside thought ESPN's Matchup 7 ran two weeks, Nov 30 to Dec 13, because the NBA Cup leaves both weeks short on games. ESPN keeps them apart: Matchup 7 is Nov 30 to Dec 6 and Matchup 8 is Dec 7 to 13. Courtside now does too, so next week's projected points and win odds cover 7 days instead of 14.
+- **The rest of the calendar matches ESPN.** The one two-week regular-season matchup is now Matchup 18, Feb 15 to 28, around the All-Star break, and Matchup 19 is Mar 1 to 7. The playoffs run Mar 8 to 21 and Mar 22 to Apr 4, since ESPN's season ends a week before the NBA's. Before, every matchup after Matchup 6 was a week off, and the final round ran to Apr 11.
+
+## In 0.6.8
 
 - **Projected points are labeled as projections.** The big points-per-game number on **Players**, **My Team** and **Trades** is what Courtside expects a player to average from here on, but the column just said **FP/G**, so it looked like the points he actually has. It now says **Proj FP/G**. What he has actually averaged this season is the **Season** column, and it matches ESPN.
 - **Clearer definition.** Hover over **Proj FP/G** (or open the **Glossary**) and it now says the number is a forecast and points you to **Season** for his real average.
