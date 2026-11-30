@@ -18,6 +18,28 @@ It also runs as a website (mobile-friendly, installable as a PWA) from the same 
 
 ---
 
+## Set up your league
+
+Pick the row that fits you. Each option in the app shows its own steps.
+
+| Your situation | Choose | What you need |
+|---|---|---|
+| You just want to look around | **Demo league** | No fantasy account or team |
+| Someone in your league sent you an invite | **Join with invite** | The message or code they sent |
+| Your ESPN league isn't set up in Courtside yet | **Connect ESPN** | Your league's web address, plus two cookies if the league is private |
+| Your league is on Yahoo, Sleeper or a spreadsheet | **Import file** | A CSV file listing each team's players |
+
+**Quickest tour:** [download the app](https://github.com/KrishModi6/fantasybasketball/releases/latest), choose **Demo league**, press **Create demo league**, pick a team and open **Trades**.
+
+**Connecting an ESPN league:**
+1. Open your league on [ESPN Fantasy Basketball](https://fantasy.espn.com/basketball/) in a browser on a computer.
+2. Copy the whole address. It should contain `leagueId=` and a number.
+3. In Courtside, choose **Connect ESPN**, paste the address, pick the season and press **Connect league**.
+4. If ESPN refuses access, the league is private: add your [`espn_s2` and `SWID` cookies](docs/USER_GUIDE.md#finding-your-espn-cookies) and try again.
+5. Pick your team if asked, then press **Invite** to bring in the rest of your league.
+
+Courtside only reads from ESPN. It never changes your team or league.
+
 ## What it does
 
 | Area | What you get |
@@ -32,7 +54,7 @@ It also runs as a website (mobile-friendly, installable as a PWA) from the same 
 | **League hub** | Accounts, invite links and codes, team claiming, standings, a shared trade board, a live activity feed (WebSockets), injury-change alerts and league-wide projection overrides. |
 | **League vote** | Everyone votes **Fair** or **Not fair** on every trade that went through. The count shows on the league board and the AI assistant can read it. Votes never change Courtside's numbers. |
 | **Trade rulings** | The league's admin gets an **Admin** tab listing real trades and board posts, each with Courtside's change per week, playoff and title odds, and verdict for every team, and rules each one **Fair** or **Not fair** with a note. Everyone sees the rulings on the league board, labelled as the admin's call. A ruling is only a label: it never changes Courtside's numbers, and Courtside never writes to ESPN, so a real veto still happens there. See [ADMIN_GUIDE: Trade rulings](docs/ADMIN_GUIDE.md#trade-rulings). |
-| **Data** | An ESPN connector (public, or private with cookies), CSV/JSON import for any platform, an adapter for Flaim (unverified, see below), scheduled refreshes, rate limiting and caching. |
+| **Data** | An ESPN connector (public, or private with cookies), CSV/JSON import for any platform, scheduled refreshes, rate limiting and caching. |
 
 ## Quick start (local)
 
@@ -87,7 +109,7 @@ The ESPN connector talks to ESPN's fantasy API directly. Its field mappings were
 
 - **ESPN (recommended).** Paste your league URL or ID. Private leagues also need the `espn_s2` and `SWID` cookies from a logged-in browser (DevTools → Application → Cookies → fantasy.espn.com). They're encrypted at rest and only used to read the league. Your league's real scoring settings, lineup slots, schedule, matchups and acquisition limit are mirrored on every refresh.
 - **File import.** CSV (`team, player[, owner, slot]`) or JSON. Rosters come from the file; stats, injuries and the NBA schedule still refresh from ESPN's public data. Details in [docs/CONNECTORS.md](docs/CONNECTORS.md).
-- **Flaim.** Flaim exposes leagues via an MCP server for AI assistants, with no public REST API, and its output format is unpublished. The adapter speaks MCP over HTTP and maps rosters defensively, but it's **unverified**. To try it you need a Flaim OAuth access token and your league ID as Flaim knows it. For ESPN leagues, the direct connector is better.
+- **Flaim (not working).** The repo has an experimental adapter for Flaim's MCP server that can't currently connect a league. See [docs/CONNECTORS.md](docs/CONNECTORS.md#flaim).
 
 ## Backtest (how much the ML helps)
 
@@ -112,7 +134,7 @@ server/            FastAPI backend + analytics engine
   fbb/             engine (no web deps): projections, lineup optimiser, strength, trades, valuation
     matchup_sim.py Monte Carlo matchup simulator
     breakout.py    breakout candidates: who is likely to take a big step up this season
-    connectors/    espn, file import, flaim (MCP), demo
+    connectors/    espn, file import, demo, flaim (MCP, not working)
     ml/            feature builder + LightGBM wrapper
   app/             API: auth, leagues, invites, analysis, trades, realtime, scheduler, AI assistant
   engine.py        desktop engine entry point (PyInstaller: courtside-engine.spec)

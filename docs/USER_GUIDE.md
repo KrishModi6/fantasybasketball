@@ -3,16 +3,49 @@
 ## Getting in
 
 - **Invited by your commissioner?** In the desktop app, choose **Join with invite** and paste the message or code they sent (it starts with `CS1.`). Courtside connects the league for you, with no league ID or ESPN cookies to find. On a shared server, open the invite link instead, create an account and pick your team.
-- **Starting a league hub?** Create an account, then choose one of:
-  - **Connect ESPN league:** paste the league URL. Private leagues also need two browser cookies; see the help text in the form.
-  - **Import a file:** CSV/JSON rosters, for Yahoo, Sleeper or anything else.
-  - **Try a demo league:** explore with a realistic 10-team league.
+- **Setting up a league yourself?** The desktop app needs no account (on a shared server, create one first). Then choose one of:
+  - **Demo league:** a practice league with 8, 10 or 12 sample teams. Start here if you only want to look around.
+  - **Connect ESPN:** for an ESPN league. See [Connecting an ESPN league](#connecting-an-espn-league).
+  - **Import file:** for Yahoo, Sleeper or anything else. See [Importing from a file](#importing-from-a-file).
 
 Then press **Invite** in the top bar. In the desktop app that makes an invite code: copy the invite message (download link, steps and code) and send it to your league. For a private ESPN league the code includes your ESPN cookies, so send it only to people in your league. On a shared server it makes an invite link instead.
 
 Pick your team once, on Overview or the Team tab, and Courtside remembers it: every page opens on your team after that. If you connected an ESPN league with your own cookies, Courtside recognizes your team from your ESPN login on its next refresh, so there's nothing to pick. You can change it later under **League > Members**.
 
 Courtside reopens where you left off. The back arrow (or your mouse's back button, or Alt+Left) steps back through pages within the league; **All leagues** in the league menu lists every league.
+
+## Connecting an ESPN league
+
+1. On a computer, open your league on [ESPN Fantasy Basketball](https://fantasy.espn.com/basketball/).
+2. Copy the whole address from the top of the browser. It should contain `leagueId=` followed by a number. The number alone also works.
+3. In Courtside, choose **Connect ESPN**, paste it, pick the season and leave `espn_s2` and `SWID` empty.
+4. Press **Connect league**. If it works, you're done.
+5. If ESPN refuses access, the league is private. Get your two cookies (below), paste them in and press **Connect league** again.
+
+If ESPN returns "404", check the league address and the season.
+
+### Finding your ESPN cookies
+
+Cookies are small values your browser saves to keep you signed in. Courtside needs two of them, `espn_s2` and `SWID`, to read a private league.
+
+1. On a computer, sign in at fantasy.espn.com and open your league.
+2. Open developer tools: **F12**, or Cmd+Option+I on a Mac (in Safari, first turn on developer features in Settings > Advanced).
+3. In Chrome or Edge, open the **Application** tab (it may be hidden behind **»**). In Firefox or Safari, open **Storage**.
+4. Open **Cookies** and select the espn.com entry.
+5. Find `espn_s2`, double-click its value, copy it and paste it into Courtside.
+6. Do the same for `SWID`, keeping the curly brackets.
+
+**Keep these private.** Anyone who has them could act as you on ESPN, so keep them out of chats, screenshots, slides and screen recordings. Courtside stores them encrypted and uses them to read your league. An invite code for a private league includes them.
+
+If your league later stops refreshing because the cookies expired, the owner can paste new ones under **League > Data and sync**.
+
+## Importing from a file
+
+1. In **Import file**, download the example CSV and open it in Excel or Google Sheets.
+2. Put one player on each row, with the team name under `team` and the player's full name under `player`. `owner` and `slot` are optional.
+3. Save or download it as CSV, choose the file and press **Import league**.
+
+Check the league feed for names Courtside couldn't match. Imported rosters don't update on their own: after a trade or pickup, import a new file, which adds a new league. File formats are in [CONNECTORS.md](CONNECTORS.md#file-import).
 
 ## Pages
 

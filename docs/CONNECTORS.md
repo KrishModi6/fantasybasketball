@@ -7,7 +7,7 @@ Every source produces the same provider-neutral `LeagueSnapshot` (`server/fbb/mo
 | ESPN Fantasy | **Working, verified** against live 2026‑27 data | League ID; `espn_s2` + `SWID` cookies if the league is private |
 | File import (CSV / JSON) | Working | A file |
 | Demo | Working | Nothing |
-| Flaim (MCP) | **Unverified adapter** | A Flaim OAuth access token, platform, league ID |
+| Flaim (MCP) | **Not working** (experimental) | See [Flaim](#flaim) |
 
 ## ESPN
 
@@ -61,23 +61,17 @@ Names are matched to ESPN's player pool after accent, punctuation and suffix nor
 
 ## Flaim
 
-[Flaim](https://flaim.app) ([GitHub](https://github.com/jdguggs10/flaim)) connects ESPN, Yahoo and Sleeper leagues to AI assistants through one MCP endpoint, `https://api.flaim.app/mcp`. It offers read-only tools including `get_league_info`, `get_roster`, `get_matchups`, `get_standings`, `get_free_agents`, `get_players` and `get_transactions`.
+[Flaim](https://flaim.app) connects ESPN, Yahoo and Sleeper leagues to AI assistants through one MCP endpoint, `https://api.flaim.app/mcp`.
 
-What's built (`fbb/connectors/flaim.py`):
-- an MCP Streamable-HTTP JSON-RPC client: `initialize`, `tools/list`, `tools/call`, with session ID and SSE handling;
-- defensive extraction of teams, rosters and records from tool output;
-- matching players to ESPN's pool by name, the same path as file import.
+**The adapter in `fbb/connectors/flaim.py` doesn't work.** Checked against the live server on 2026-11-30, without signing in:
 
-Why it's marked **unverified**:
-1. Flaim has no public REST API. Its MCP endpoint is protected by an OAuth sign-in designed for AI clients (Claude, ChatGPT), and there's no documented way for a third-party app to obtain a token.
-2. The tools' output schema isn't published, so the mapping couldn't be tested against real responses.
+- The server is up. It answers `initialize` and `tools/list`, and refuses a tool call without a sign-in (HTTP 401).
+- **Wrong argument.** `get_league_info`, `get_roster` and `get_standings` require `season_year`. The adapter sends `season`.
+- **Wrong year.** For basketball, `season_year` is the year the season *starts* (2026 for 2026-27). Courtside stores the year it ends (2027).
+- **Rosters are per team.** `get_roster` is described as returning one team's roster (`team_id`). The adapter expects one reply with every team's players.
+- **No practical sign-in.** The adapter asks you to paste an access token. Flaim signs apps in with OAuth (authorization code with PKCE, with client registration), which Courtside doesn't implement.
 
-To enable it, supply:
-- a Flaim access token (from Flaim's OAuth flow);
-- the platform (`espn`, `yahoo` or `sleeper`);
-- the league ID as Flaim reports it, e.g. via its `get_user_session` tool.
-
-If the tool arguments differ from `{platform, league_id, sport, season}`, adjust `FlaimConnector.fetch_snapshot`. Until then, ESPN users should use the direct connector, and Yahoo/Sleeper users the CSV import.
+Fixing it means building that sign-in, correcting the arguments, fetching each team's roster and testing the replies against a real connected league. For ESPN leagues the direct connector already does this job without a third party, so use it, or the CSV import for Yahoo and Sleeper.
 
 ## Adding a connector
 
