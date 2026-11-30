@@ -45,7 +45,7 @@ export function LeaguesPage() {
           {error && <div style={{ padding: 10 }}><ErrorBox error={error} /></div>}
           {data && data.length === 0 && (
             <Empty title="No leagues yet">
-              Got an invite from your league owner? Paste it under Join with invite. Otherwise connect your ESPN league, import rosters from a file, or try a demo league.
+              Pick the option below that fits you. You can add or delete leagues at any time.
             </Empty>
           )}
           {data && data.length > 0 && (
@@ -75,12 +75,20 @@ export function LeaguesPage() {
         </Panel>
 
         <section className="stack" aria-label="Add a league">
+          <Panel title="Which option should I pick?">
+            <ul className="list small">
+              <li><strong>Someone in your league sent you an invite:</strong> Join with invite. This is the easiest way in.</li>
+              <li><strong>Your ESPN league isn't set up in Courtside yet:</strong> Connect ESPN.</li>
+              <li><strong>Your league is somewhere else</strong> (Yahoo, Sleeper, a spreadsheet): Import file.</li>
+              <li><strong>You just want to look around:</strong> Demo league. You don't need a fantasy team.</li>
+            </ul>
+          </Panel>
           <SubTabs label="Add a league" value={mode} onChange={setMode} tabs={[
             { value: "espn", label: "Connect ESPN" },
             { value: "file", label: "Import file" },
             { value: "join", label: "Join with invite" },
             { value: "demo", label: "Demo league" },
-            { value: "flaim", label: "Flaim (beta)" },
+            { value: "flaim", label: "Flaim (not working)" },
           ]} />
           <div className="panel">
             {mode === "espn" && <EspnForm />}
@@ -120,7 +128,13 @@ function EspnForm() {
   };
   return (
     <form className="form" onSubmit={submit}>
-      <p className="small muted">Reads rosters, scoring settings, lineup slots, schedule and matchups from ESPN, and refreshes them automatically.</p>
+      <p className="small muted">Courtside copies your league's teams, rosters, scoring and schedule from ESPN and keeps them up to date. It never changes anything on ESPN.</p>
+      <ol className="steps">
+        <li>Open your league on <a href="https://fantasy.espn.com/basketball/" target="_blank" rel="noreferrer">ESPN Fantasy Basketball</a> in a web browser on a computer.</li>
+        <li>Copy the whole address from the top of the browser and paste it into the first box below. It should contain <span className="mono">leagueId=</span> followed by a number.</li>
+        <li>Choose the season, leave the espn_s2 and SWID boxes empty and press <strong>Connect league</strong>.</li>
+        <li>If ESPN refuses access, your league is private. Follow the cookie steps below, then press <strong>Connect league</strong> again.</li>
+      </ol>
       <div className="form-grid">
         <div className="field" style={{ gridColumn: "span 2" }}>
           <label htmlFor="lid">League ID or league URL</label>
@@ -142,9 +156,24 @@ function EspnForm() {
           <input id="swid" className="input mono" value={swid} onChange={(e) => setSwid(e.target.value)} placeholder="{XXXXXXXX-…}" autoComplete="off" spellCheck={false} />
         </div>
       </div>
-      <p className="tiny faint">
-        Private leagues: sign in at fantasy.espn.com, open developer tools → Application → Cookies, and copy espn_s2 and SWID. They are encrypted at rest and used only to read the league.
-      </p>
+      <details className="small">
+        <summary>Private league? How to find espn_s2 and SWID</summary>
+        <div className="stack">
+          <p className="muted">These are two cookies: small values your browser saves to keep you signed in to ESPN. Courtside needs them to read a private league.</p>
+          <ol className="steps">
+            <li>On a computer, sign in at fantasy.espn.com and open your league.</li>
+            <li>Open developer tools: press <strong>F12</strong>, or Cmd+Option+I on a Mac (in Safari, first turn on developer features in Settings &gt; Advanced).</li>
+            <li>In Chrome or Edge, open the <strong>Application</strong> tab (it may be hidden behind <strong>»</strong>). In Firefox or Safari, open <strong>Storage</strong>.</li>
+            <li>Open <strong>Cookies</strong> and select the espn.com entry.</li>
+            <li>Find <span className="mono">espn_s2</span>, double-click its value, copy it and paste it into the espn_s2 box.</li>
+            <li>Do the same for <span className="mono">SWID</span>. Keep the curly brackets around it.</li>
+          </ol>
+          <p className="muted">
+            Treat these like a password: anyone who has them could act as you on ESPN, so keep them out of chats and screenshots. Courtside stores them encrypted and uses them to read your league.
+            If you later invite people to a private league, the invite code includes them.
+          </p>
+        </div>
+      </details>
       {create.error && <ErrorBox error={create.error} />}
       <div><button className="btn primary" type="submit" disabled={create.isPending}>{create.isPending ? "Reading league…" : "Connect league"}</button></div>
     </form>
@@ -171,9 +200,15 @@ function FileForm() {
   return (
     <form className="form" onSubmit={(e) => { e.preventDefault(); if (file) upload.mutate(); }}>
       <p className="small muted">
-        CSV with <span className="mono">team, player</span> columns (optional <span className="mono">owner, slot</span>) or a JSON roster file, from any platform.
-        Players are matched to ESPN's pool by name; stats, injuries and the schedule keep refreshing.{" "}
-        <a href={`${serverUrl()}/api/import/example.csv`} target="_blank" rel="noreferrer">Example CSV</a>
+        For leagues from any platform. You list who is on each team, and Courtside gets stats, injuries and the NBA schedule from ESPN.
+      </p>
+      <ol className="steps">
+        <li>Download the <a href={`${serverUrl()}/api/import/example.csv`} target="_blank" rel="noreferrer">example CSV</a> and open it in Excel or Google Sheets.</li>
+        <li>Replace the examples with your league: one row per player, with the team name and the player's full name. The <span className="mono">owner</span> and <span className="mono">slot</span> columns are optional.</li>
+        <li>Save or download it as a CSV file, choose it below and press <strong>Import league</strong>.</li>
+      </ol>
+      <p className="tiny faint">
+        Names Courtside can't match are listed in the league feed, so check there for typos. Rosters don't update on their own: after a trade or pickup, import a new file, which adds a new league. A JSON roster file also works.
       </p>
       <div className="form-grid">
         <div className="field">
@@ -213,8 +248,13 @@ function JoinForm() {
   return (
     <form className="form" onSubmit={submit}>
       <p className="small muted">
-        Paste the invite your league owner sent you. The whole message is fine. Courtside connects the league for you, with no league ID or ESPN cookies to look up.
+        You don't need to look up a league ID or ESPN cookies. The invite has what Courtside needs.
       </p>
+      <ol className="steps">
+        <li>Copy the invite your league owner sent you. Copying the whole message is fine.</li>
+        <li>Paste it below and press <strong>Join league</strong>.</li>
+        <li>If Courtside asks which team is yours, pick it. It remembers your choice.</li>
+      </ol>
       <div className="field">
         <label htmlFor="code">Invite code or link</label>
         <textarea id="code" className="input mono code-box" rows={3} value={text} onChange={(e) => setText(e.target.value)}
@@ -232,7 +272,8 @@ function DemoForm() {
   return (
     <div className="form">
       <p className="small muted">
-        A points league with ESPN's default scoring, drafted by ADP from the live 2026–27 player pool and NBA schedule. Useful for trying the tools or inviting friends to test.
+        A practice league for trying Courtside, with no fantasy account needed. Real NBA players are drafted onto sample teams in the order people usually pick them, using the 2026–27 schedule and ESPN's default points scoring.
+        Choose how many teams you want, then press <strong>Create demo league</strong>.
       </p>
       <div className="toolbar">
         <label className="field-inline" htmlFor="tc"><span className="label">Teams</span>
@@ -257,9 +298,8 @@ function FlaimForm() {
   return (
     <form className="form" onSubmit={(e) => { e.preventDefault(); create.mutate({ source: "flaim", flaim: { flaim_token: token, platform, league_id: leagueId } }); }}>
       <p className="small muted">
-        <Tag tone="warn">Unverified</Tag>{" "}
-        Flaim exposes ESPN, Yahoo and Sleeper leagues through an MCP server built for AI assistants; its output format is unpublished, so rosters are mapped
-        defensively. Requires a Flaim access token. For ESPN leagues the direct connector is more reliable.
+        <Tag tone="warn">Not working</Tag>{" "}
+        This experimental option can't connect a league right now. For an ESPN league, use <strong>Connect ESPN</strong>. For Yahoo or Sleeper, use <strong>Import file</strong>.
       </p>
       <div className="form-grid">
         <div className="field">
