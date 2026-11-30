@@ -88,7 +88,7 @@ export function LeaguesPage() {
             { value: "file", label: "Import file" },
             { value: "join", label: "Join with invite" },
             { value: "demo", label: "Demo league" },
-            { value: "flaim", label: "Flaim (beta)" },
+            { value: "flaim", label: "Flaim (not working)" },
           ]} />
           <div className="panel">
             {mode === "espn" && <EspnForm />}
