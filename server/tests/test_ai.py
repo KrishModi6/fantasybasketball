@@ -142,6 +142,10 @@ def test_trade_links_run_the_exact_selection_before_calling_the_model(analysis, 
     else:
         assert payload[key] == expected
         assert payload["team"] == "Team 2"
+        if tool_name == "trade_offers":
+            assert "Team 2 would receive Player 17 from Team 3" in payload["direction"]
+        else:
+            assert "Team 2 would send Player 9 to Team 3" in payload["direction"]
 
 
 def test_long_tool_result_keeps_whole_rows_and_valid_json():

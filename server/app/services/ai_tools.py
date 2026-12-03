@@ -391,7 +391,11 @@ class ToolBox:
             "give": [self._name(p) for p in o["give"]], "my_pts_per_week_gain": _r(o["my_delta_per_week"]),
             "partner_change_pct": _r(o["partner_delta_pct"] * 100, 1), **_seen_pcts(o), "fit": o["fairness"]["label"],
         }
-        return {"team": self.snap.team(tid).name, "partner": r["partner_name"], "get": [self._name(p) for p in r["get"]],
+        team_name, partner_name = self.snap.team(tid).name, r["partner_name"]
+        target_names = [self._name(p) for p in r["get"]]
+        return {"team": team_name, "partner": partner_name, "get": target_names,
+                "direction": f"{team_name} would receive {', '.join(target_names)} from {partner_name}. "
+                             f"In return, {team_name} would send its own players to {partner_name}.",
                 "offered_package_sizes": sorted(sizes), "simulated_packages": sum(checked.values()),
                 "offers": [offer(o) for o in r["offers"]],
                 "closest_refused_offers": [offer(o) for o in r["closest"]]}
@@ -414,7 +418,12 @@ class ToolBox:
             "my_pts_per_week_gain": _r(o["my_delta_per_week"]), "partner_change_pct": _r(o["partner_delta_pct"] * 100, 1),
             **_seen_pcts(o), "fit": o["fairness"]["label"],
         }
-        return {"team": self.snap.team(tid).name, "give": [self._name(p) for p in r["give"]],
+        team_name = self.snap.team(tid).name
+        shop_names = [self._name(p) for p in r["give"]]
+        recipient = r["partner_name"] or "another team"
+        return {"team": team_name, "give": shop_names,
+                "direction": f"{team_name} would send {', '.join(shop_names)} to {recipient}. "
+                             f"In return, {team_name} would receive players from that team.",
                 "requested_package_sizes": sorted(sizes), "simulated_packages": sum(checked.values()),
                 "asks": [ask(o) for o in r["offers"]], "closest_refused_asks": [ask(o) for o in r["closest"]]}
 
