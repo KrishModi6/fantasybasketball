@@ -87,6 +87,37 @@ describe("win chance by day", () => {
     expect(within(final).getByText("1,167.0 – 1,237.0")).toBeInTheDocument();
   });
 
+  it("shows the nearest saved reading on hover or tap, with each team's actual odds and score", () => {
+    const data = history();
+    data.points[1] = { ...data.points[1]!, b_win: 0.35, tie: 0.02 };
+    render(<OddsByDay data={data} aName="Me" bName="Them" />);
+    const chart = screen.getByRole("img", { name: "Me's chance to win through the week" });
+    vi.spyOn(chart, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 120));
+    fireEvent(chart, new MouseEvent("pointermove", { bubbles: true, clientX: 84, clientY: 45 }));
+    const reading = within(screen.getByRole("tooltip"));
+    expect(reading.getByText("63%")).toBeInTheDocument();
+    expect(reading.getByText("35%")).toBeInTheDocument();
+    expect(reading.getByText("210.5 – 150.0")).toBeInTheDocument();
+    fireEvent(chart, new MouseEvent("pointermove", { bubbles: true, clientX: 500, clientY: 50 }));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    fireEvent.click(chart, { clientX: 32, clientY: 54 });
+    expect(within(screen.getByRole("tooltip")).getByText("55%")).toBeInTheDocument();
+  });
+
+  it("lets the keyboard explore the first, next and live readings", () => {
+    render(<OddsByDay data={history()} aName="Me" bName="Them" now={{ a_win: 0.58, b_win: 0.42, a_score: null, b_score: null }} />);
+    const chart = screen.getByRole("img", { name: "Me's chance to win through the week" });
+    fireEvent.focus(chart);
+    expect(within(screen.getByRole("tooltip")).getByText("Now · live simulation")).toBeInTheDocument();
+    expect(within(screen.getByRole("tooltip")).queryByText("Score")).not.toBeInTheDocument();
+    fireEvent.keyDown(chart, { key: "Home" });
+    expect(within(screen.getByRole("tooltip")).getByText("55%")).toBeInTheDocument();
+    fireEvent.keyDown(chart, { key: "ArrowRight" });
+    expect(within(screen.getByRole("tooltip")).getByText("63%")).toBeInTheDocument();
+    fireEvent.keyDown(chart, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
   it("ends a week in progress with the live simulation", () => {
     render(<OddsByDay data={history()} aName="Me" bName="Them" now={{ a_win: 0.58, b_win: 0.42, a_score: 400, b_score: 380 }} />);
     const now = screen.getByText("Now").closest("tr")!;

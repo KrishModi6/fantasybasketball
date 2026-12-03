@@ -230,6 +230,9 @@ export function WeekResults({ title, rows, points, myTeamId, selected, onSelect 
 
 const DAY_MS = 86_400_000;
 const NOON_MS = 12 * 3_600_000;
+const oddsTime = new Intl.DateTimeFormat("en-US", {
+  weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
 
 interface OddsRow { key: string; day: string; a: ReactNode; b: ReactNode; change: number | null; score: string; saved: string }
 
@@ -287,14 +290,25 @@ export function OddsByDay({ data, aName, bName, now }: {
     const label = (t: number) => new Date(t + NOON_MS).toLocaleDateString("en-US",
       n > 8 ? { day: "numeric", timeZone: "America/New_York" } : { weekday: "short", timeZone: "America/New_York" });
     const days = Array.from({ length: n }, (_, i) => ({ t: start + i * DAY_MS, label: label(start + i * DAY_MS) }));
-    const points = data.points.map((p) => ({ t: Date.parse(p.at), v: p.a_win }));
-    if (now) points.push({ t: Math.min(Date.now(), end), v: now.a_win });
+    const points: { key: string; t: number; v: number; odds: NonNullable<typeof now> }[] = data.points.map((p, i) => ({
+      key: `${p.at}-${i}`, t: Date.parse(p.at), v: p.a_win, odds: p,
+    }));
+    if (now) points.push({ key: "now", t: Math.min(Date.now(), end), v: now.a_win, odds: now });
     chart = (
       <div style={{ padding: "12px 14px 4px" }}>
-        <OddsLine points={points} start={start} end={end} days={days} label={`${aName}'s chance to win through the week`} />
+        <OddsLine key={`${data.matchup_period}:${data.team_a}:${data.team_b}`} points={points} start={start} end={end} days={days}
+          label={`${aName}'s chance to win through the week`} renderReading={({ key, t, odds }) => <>
+            <strong>{key === "now" ? "Now · live simulation" : oddsTime.format(t)}</strong>
+            <div className="odds-chart-tip-row"><span className="legend"><i style={{ background: SERIES_A }} />{aName}</span><strong className="num">{pct(odds.a_win)}</strong></div>
+            <div className="odds-chart-tip-row"><span className="legend"><i style={{ background: SERIES_B }} />{bName}</span><strong className="num">{pct(odds.b_win)}</strong></div>
+            {odds.a_score != null && odds.b_score != null && <div className="odds-chart-tip-row muted">
+              <span>Score</span><span className="num">{score(odds.a_score)} – {score(odds.b_score)}</span>
+            </div>}
+          </>} />
         <div className="row wrap small muted" style={{ marginTop: 4, gap: 14 }}>
           <span className="legend"><i style={{ background: SERIES_A }} />{aName}'s chance to win</span>
           <span>Dashed line: 50%</span>
+          <span>Hover or tap a point for details.</span>
         </div>
       </div>
     );

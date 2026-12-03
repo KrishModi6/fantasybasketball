@@ -3,6 +3,7 @@ Courtside runs on your computer: projections, power rankings, matchup simulation
 ## What's new in 7.2.1
 
 - **The original Assistant quick questions are back.** Choose **Review completed trades** for lineup impact, votes, and rulings, or **Power rankings blurbs** for a line of friendly trash talk about every team. **Rankings recap** gives you the straight rundown, and suggested follow-ups are still available in your chats.
+- **See the details behind each win-chance point.** Hover or tap a point in **Matchups** to see when it was recorded, both teams' win odds, and the score. You can also focus the chart and use the arrow keys.
 
 ## In 7.2.0
 

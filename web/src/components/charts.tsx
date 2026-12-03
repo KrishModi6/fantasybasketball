@@ -1,6 +1,8 @@
 // Small, dependency-free charts. Colour comes from the theme tokens: accent for the
 // primary series, --series-b for the comparison series, up/down for signed values.
 
+import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
+
 export const SERIES_A = "var(--accent)";
 export const SERIES_B = "var(--series-b)";
 
@@ -122,22 +124,58 @@ const GAP_MS = 36 * 3600_000; // readings further apart than this aren't joined:
  * A chance (0 to 1) over a stretch of time: a dot for each reading, joined by a line, on columns for each day.
  * Dots are zero-length round-capped strokes, so they stay round however the chart is stretched.
  */
-export function OddsLine({ points, start, end, days, color = SERIES_A, height = 120, label }: {
-  points: { t: number; v: number }[]; // epoch ms, chance
+export function OddsLine<T extends { key: string; t: number; v: number }>({
+  points, start, end, days, color = SERIES_A, height = 120, label, renderReading,
+}: {
+  points: T[]; // epoch ms, chance
   start: number;
   end: number;
   days: { t: number; label: string }[]; // each day's start
   color?: string;
   height?: number;
   label: string;
+  renderReading: (point: T) => ReactNode;
 }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const description = useId();
   const W = 600;
   const span = end - start || 1;
-  const x = (t: number) => (Math.max(0, Math.min(1, (t - start) / span)) * W).toFixed(1);
-  const y = (v: number) => (4 + (1 - Math.max(0, Math.min(1, v))) * (height - 8)).toFixed(1);
-  const sorted = [...points].sort((p, q) => p.t - q.t);
+  const x = (t: number) => Math.max(0, Math.min(1, (t - start) / span)) * W;
+  const y = (v: number) => 4 + (1 - Math.max(0, Math.min(1, v))) * (height - 8);
+  const sorted = points.filter((p) => Number.isFinite(p.t)).sort((p, q) => p.t - q.t);
+  const readingIndex = sorted.findIndex((p) => p.key === selected);
+  const reading = sorted[readingIndex];
   const line = sorted.map((p, i) => `${i && p.t - sorted[i - 1]!.t <= GAP_MS ? "L" : "M"}${x(p.t)},${y(p.v)}`).join(" ");
   const nextDay = (i: number) => days[i + 1]?.t ?? end;
+
+  const pointAt = (svg: SVGSVGElement, clientX: number, clientY: number) => {
+    const box = svg.getBoundingClientRect();
+    let closest: T | undefined;
+    let distance = 24 ** 2;
+    for (const point of sorted) {
+      const dx = box.left + x(point.t) * box.width / W - clientX;
+      const dy = box.top + y(point.v) * box.height / height - clientY;
+      const squared = dx ** 2 + dy ** 2;
+      if (squared <= distance) {
+        closest = point;
+        distance = squared;
+      }
+    }
+    setSelected(closest?.key ?? null);
+  };
+  const onKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
+    if (event.key === "Escape") {
+      setSelected(null);
+      return;
+    }
+    const index = readingIndex < 0 ? sorted.length - 1 : readingIndex;
+    const destinations: Record<string, number> = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: sorted.length - 1 };
+    const next = destinations[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    setSelected(sorted[Math.max(0, Math.min(sorted.length - 1, next))]?.key ?? null);
+  };
+
   return (
     <div className="row" style={{ alignItems: "stretch", gap: 6 }}>
       <div className="tiny muted num" aria-hidden="true" style={{ position: "relative", width: 30, flex: "none" }}>
@@ -146,19 +184,37 @@ export function OddsLine({ points, start, end, days, color = SERIES_A, height = 
         <span style={{ position: "absolute", right: 0, bottom: 0 }}>0%</span>
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <svg viewBox={`0 0 ${W} ${height}`} width="100%" height={height} preserveAspectRatio="none" role="img" aria-label={label} style={{ display: "block" }}>
-          {days.map((d, i) => i > 0 && (
-            <line key={d.t} x1={x(d.t)} x2={x(d.t)} y1="0" y2={height} stroke="var(--grid)" vectorEffect="non-scaling-stroke" />
-          ))}
-          {[0.25, 0.75].map((f) => (
-            <line key={f} x1="0" x2={W} y1={y(f)} y2={y(f)} stroke="var(--grid)" vectorEffect="non-scaling-stroke" />
-          ))}
-          <line x1="0" x2={W} y1={y(0.5)} y2={y(0.5)} stroke="var(--muted)" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
-          {line && <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />}
-          {sorted.map((p) => (
-            <path key={p.t} d={`M${x(p.t)},${y(p.v)} l0,0`} stroke={color} strokeWidth="6" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-          ))}
-        </svg>
+        <div className="odds-chart-plot">
+          <span className="sr-only" id={description}>Use the arrow keys to explore chart readings. Escape hides the details.</span>
+          <svg viewBox={`0 0 ${W} ${height}`} width="100%" height={height} preserveAspectRatio="none" role="img" aria-label={label}
+            aria-describedby={`${description}${reading ? ` ${description}-reading` : ""}`} tabIndex={0}
+            onFocus={() => setSelected((key) => key ?? sorted.at(-1)?.key ?? null)} onBlur={() => setSelected(null)}
+            onKeyDown={onKeyDown}
+            onPointerMove={(event) => { if (event.pointerType !== "touch") pointAt(event.currentTarget, event.clientX, event.clientY); }}
+            onPointerLeave={(event) => { if (event.pointerType !== "touch") setSelected(null); }}
+            onClick={(event) => pointAt(event.currentTarget, event.clientX, event.clientY)}>
+            {days.map((d, i) => i > 0 && (
+              <line key={d.t} x1={x(d.t)} x2={x(d.t)} y1="0" y2={height} stroke="var(--grid)" vectorEffect="non-scaling-stroke" />
+            ))}
+            {[0.25, 0.75].map((f) => (
+              <line key={f} x1="0" x2={W} y1={y(f)} y2={y(f)} stroke="var(--grid)" vectorEffect="non-scaling-stroke" />
+            ))}
+            <line x1="0" x2={W} y1={y(0.5)} y2={y(0.5)} stroke="var(--muted)" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+            {line && <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />}
+            {sorted.map((p) => (
+              <path key={p.key} d={`M${x(p.t)},${y(p.v)} l0,0`} stroke={color} strokeWidth="6" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+            ))}
+            {reading && <g aria-hidden="true">
+              <line x1={x(reading.t)} x2={x(reading.t)} y1="0" y2={height} stroke={color} strokeOpacity="0.5" vectorEffect="non-scaling-stroke" />
+              <path d={`M${x(reading.t)},${y(reading.v)} l0,0`} stroke="var(--text)" strokeWidth="9" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+              <path d={`M${x(reading.t)},${y(reading.v)} l0,0`} stroke={color} strokeWidth="5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+            </g>}
+          </svg>
+          {reading && <div role="tooltip" id={`${description}-reading`} aria-live="polite" className="odds-chart-tip" style={{
+            left: `clamp(0px, calc(${x(reading.t) / W * 100}% - var(--odds-tip-width) / 2), calc(100% - var(--odds-tip-width)))`,
+            ...(y(reading.v) < height / 2 ? { top: y(reading.v) + 10 } : { bottom: height - y(reading.v) + 10 }),
+          }}>{renderReading(reading)}</div>}
+        </div>
         <div className="tiny muted" aria-hidden="true" style={{ position: "relative", height: 16, marginTop: 3 }}>
           {days.map((d, i) => (
             <span key={d.t} style={{ position: "absolute", left: `${((d.t + nextDay(i)) / 2 - start) / span * 100}%`, transform: "translateX(-50%)" }}>{d.label}</span>
