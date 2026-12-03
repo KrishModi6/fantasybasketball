@@ -118,23 +118,23 @@ class ToolBox:
                                       "to_team": {"type": "string", "description": "The team that gets him (name or id)."}},
                    }},
                }, ["moves"]),
-            fn("trade_ideas", "Search 1-for-1 and 2-for-2 trades that help a team and are fair to the partner: it gains on "
-               "Courtside's projections and on the season averages its manager sees, and gets back a player nearly as "
-               "good as the best one it sends.", {"team": team, "partner": {"type": "string", "description": "Optional partner team."},
+            fn("trade_ideas", "Find comparable 1-for-1 and 2-for-2 packages with lineup benefits for both teams. "
+               "Results prioritize trades with stronger benefits for both managers.",
+               {"team": team, "partner": {"type": "string", "description": "Optional partner team."},
                             "uneven": {"type": "boolean", "description": "Also search 2-for-1 and 1-for-2 packages. "
                                        "Only when the user asks for them."}}),
-            fn("trade_offers", "What to offer for specific players on another team: every package of 1 to 3 of the user's "
-               "players, simulated for both teams. Offers the other team gains from (on projections and season averages), best for the user first; "
-               "if none, the closest refusals.", {
+            fn("trade_offers", "Find comparable packages for specific targets, ranked by the user's projected lineup gain. "
+               "If none qualify, closest_refused_offers may contain comparable packages with a small projected partner loss. "
+               "Treat them as near misses.", {
                    "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3,
                                "description": "The players the user wants, all on one other team."},
                    "team": team,
                    "max_give": {"type": "integer", "minimum": 1, "maximum": 3,
                                 "description": "Most players the user would send (default 3)."},
                }, ["players"]),
-            fn("what_to_ask_for", "What to ask for 1 to 3 of the user's own players from a team that wants them (or from "
-               "every team): every package of 1 to 3 of that team's players, simulated for both teams. Packages fair to both "
-               "teams (on projections and season averages), the most the user can ask for first; if none, the closest refusals.", {
+            fn("what_to_ask_for", "Find comparable returns for the user's players, ranked by the user's projected lineup gain. "
+               "If none qualify, closest_refused_asks may contain comparable packages with a small projected partner loss. "
+               "Treat them as near misses.", {
                    "players": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3,
                                "description": "The user's players being shopped."},
                    "partner": {"type": "string", "description": "The team that wants them. Omit to search every team."},

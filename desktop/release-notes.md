@@ -1,6 +1,12 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 0.6.10
+## What's new in 0.6.11
+
+- **More realistic trade packages.** The finder compares what each player offers above waivers on projections and season averages before testing lineup fit. It accounts for injury availability and gives extra weight to top players, so waiver-level throw-ins and a busier schedule can't make up for a big talent gap.
+- **Better candidates for both teams.** Two-team suggestions and three-team rotations prioritize deals where every team has a stronger reason to trade.
+- **Tighter offers and asks.** A targeted search can come back empty. The closest alternatives are comparable packages that narrowly missed the partner's lineup threshold.
+
+## In 0.6.10
 
 - **Win chance by day.** **Matchups** now shows how a matchup's odds moved through the week. A chart tracks your chance to win, and a row for each day gives both teams' odds going into that day's games ("Tue, Oct 20: 55% to 45%"), how much they moved since the day before, the score at that point and when Courtside saved them. During the week it ends with **Now**, the simulation at the top of the page. Once the week is over it ends with **Final**: who won.
 - **Past weeks too.** Pick a finished week and select any row of its results to see how that matchup's odds moved. Your own matchup is picked when the page opens.
