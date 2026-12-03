@@ -134,6 +134,6 @@ async def ask(body: AskIn, m: Membership = Depends(membership), a: LeagueAnalysi
                                        prompt=prompt, previous_response_id=body.previous_response_id,
                                        api_key=user_openai_key(db, m.user.id),
                                        league_trades=lambda: _league_trades(a, league_id, user_id),
-                                       trade_tool=trade_tool)
+                                       trade_tool=trade_tool, preset=body.preset)
     except AIError as exc:
         raise HTTPException(exc.status, str(exc)) from exc

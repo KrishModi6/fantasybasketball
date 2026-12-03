@@ -54,6 +54,7 @@ def test_every_tool_returns_json(analysis):
         "what_to_ask_for": {"players": ["Player 1"], "partner": "Team 2"},
         "three_team_trade_ideas": {},
         "simulate_matchup": {"week": 2},
+        "lineup_choices": {},
         "league_news": {},
         "league_trades": {},
     }
@@ -153,6 +154,57 @@ def test_long_tool_result_keeps_whole_rows_and_valid_json():
     payload = json.loads(_tool_json(result, 400))
     assert payload["truncated"] is True and payload["trades"]
     assert payload["trades"] == result["trades"][:len(payload["trades"])]
+
+
+@pytest.mark.parametrize(("preset", "names", "key"), [
+    ("waivers", ["waiver_recommendations"], "streaming_this_week"),
+    ("matchup", ["simulate_matchup", "lineup_choices", "waiver_recommendations"], "teams"),
+    ("injuries", ["team_roster", "waiver_recommendations"], "roster"),
+    ("outlook", ["team_roster", "waiver_recommendations"], "playoff_odds"),
+    ("recap", ["league_overview"], "teams"),
+])
+def test_quick_questions_receive_actual_engine_evidence_before_the_model(analysis, preset, names, key):
+    from app.services.ai import PRESETS
+
+    fake = FakeClient([ModelTurn("r1", "Here is the game plan.")])
+    result = run_assistant(analysis, user_id="preset-user", my_team_id=1, api_key="test", prompt=PRESETS[preset],
+                           client=fake, preset=preset)
+    assert [t["name"] for t in result["tools_used"] if t["ok"]] == names
+    assert fake.requests[0]["tools"] == []
+    payload = json.loads(fake.requests[0]["input"][1]["content"].split("\n", 1)[1])
+    assert key in payload
+
+
+def test_assistant_gives_a_hold_decision_when_the_partner_only_accepts_costly_packages(analysis, monkeypatch):
+    from app.services import ai_tools
+
+    monkeypatch.setattr(ai_tools, "find_offers", lambda *_args, **_kwargs: {
+        "get": ["17"], "partner_name": "Team 3", "offers": [], "closest": [], "requester_blocked": 7,
+    })
+    fake = FakeClient([ModelTurn("r1", "The trade packages cost your lineup points.")])
+    result = run_assistant(analysis, user_id="test", my_team_id=2, api_key="test", prompt="What should I offer?",
+                           client=fake, trade_tool=("trade_offers", {"players": ["17"], "counts": [2]}))
+    assert result["trade_advice"]["action"] == "hold"
+    assert "7 packages" in result["trade_advice"]["reason"]
+    evidence = json.loads(fake.requests[0]["input"][1]["content"].split("\n", 1)[1])
+    assert evidence["trade_advice"] == result["trade_advice"]
+    assert not evidence["offers"]
+
+
+def test_lineup_evidence_names_a_real_start_and_bench_choice_on_a_date():
+    snap = make_snapshot()
+    snap.settings.roster_slots = {"C": 1, "BE": 7}
+    for entry in snap.team(1).roster:
+        snap.players[entry.player_id].positions = ["C"]
+    toolbox = ToolBox(LeagueAnalysis("lineup-test", 1, snap), my_team_id=1)
+    evidence = toolbox.lineup_choices()
+    days_with_conflicts = [day for day in evidence["days"] if day["lineup_choices"]]
+    assert days_with_conflicts
+    team_names = {snap.players[p].name for p in snap.roster_ids(1)}
+    for day in days_with_conflicts:
+        choice = day["lineup_choices"][0]
+        assert day["date"] and choice["slot"] == "C"
+        assert {choice["start"], choice["over"]} <= team_names and choice["start"] != choice["over"]
 
 
 def test_expired_assistant_conversation_has_a_recoverable_error():

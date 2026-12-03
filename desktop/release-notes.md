@@ -1,6 +1,12 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.0.0
+## What's new in 7.1.0
+
+- **Hold when every offer makes your lineup worse.** Target, Shop, and suggested trades require a projected gain for your team and protect your lineup on the season-average estimate. An empty target search explains when packages cleared the partner's threshold but weakened your team.
+- **An assistant that gives you a next move.** Trade answers show a grounded hold, revise, or send decision. They use the actual eligible packages and explain what each team gives up.
+- **Better quick questions.** Waivers, matchup plans, injury checks, season outlooks, and rankings get their Courtside calculations before the assistant writes an answer. Weekly streams include their season cost, and matchup forecasts keep win odds separate from projected points.
+
+## In 7.0.0
 
 - **Analyze the package and the lineup.** Trades now shows how comparable the players are and why a package falls outside the finder's limits. Lineup projections, season averages and playoff effects are shown alongside that check.
 - **Trade searches keep your selections straight.** Find trades waits for you to submit changed filters. Target and Shop retire old results when you edit the search and explain why a search came up empty.

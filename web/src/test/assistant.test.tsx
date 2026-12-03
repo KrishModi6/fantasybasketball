@@ -60,3 +60,13 @@ it("can retry an expired follow-up as a fresh question", async () => {
   await screen.findByText("Fresh answer");
   expect(request.mock.calls.slice(1).map(([, args]) => args.body.previous_response_id)).toEqual(["resp_1", null]);
 });
+
+it("places the engine's hold decision before the answer about a costly trade", async () => {
+  request.mockResolvedValueOnce({
+    ...answer("All the comparable packages cost you points."),
+    trade_advice: { action: "hold", reason: "7 packages weakened your lineup." },
+  });
+  show();
+  expect(await screen.findByText("Hold your roster.")).toBeInTheDocument();
+  expect(screen.getByText(/7 packages weakened your lineup/)).toBeInTheDocument();
+});
