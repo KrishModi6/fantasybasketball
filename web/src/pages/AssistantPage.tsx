@@ -14,8 +14,8 @@ const PRESETS = [
   { key: "waivers", title: "Waiver pickups", desc: "Best adds for the rest of the season and streams for this week, with who to drop." },
   { key: "matchup", title: "Matchup game plan", desc: "Your win probability, the players who swing it, and moves that raise your odds." },
   { key: "trade_review", title: "Review completed trades", desc: "Lineup impact, league votes and admin rulings from completed trades." },
-  { key: "trades", title: "Trade ideas", desc: "Deals that help you and that the other manager could accept, with a pitch to send." },
-  { key: "injuries", title: "Injury check", desc: "Who's hurt, what it costs you per week, and who on waivers covers it." },
+  { key: "trades", title: "Trade ideas", desc: "Get a send, counter, or hold decision based on both lineups." },
+  { key: "injuries", title: "Injury check", desc: "Who's hurt, expected games missed, and which waiver moves are worth making." },
   { key: "outlook", title: "Season outlook", desc: "Playoff and title odds, strengths and weaknesses, and the single best move." },
   { key: "recap", title: "Power rankings blurbs", desc: "A line of friendly trash talk for every team, built on the rankings." },
 ];
@@ -30,6 +30,7 @@ interface Turn {
   id: number;
   prompt: string;
   answer?: string;
+  tradeAdvice?: AiAnswer["trade_advice"];
   error?: string;
   errorStatus?: number;
   request?: Question;
@@ -38,6 +39,12 @@ interface Turn {
   seconds?: number;
   responseId?: string;
 }
+
+const TRADE_ACTION = {
+  send: "Consider sending",
+  counter: "Revise the package",
+  hold: "Hold your roster",
+};
 
 const storeKey = (leagueId: string) => `cs.ai.${leagueId}`;
 function loadTurns(leagueId: string): Turn[] {
@@ -163,7 +170,9 @@ function AssistantConversation() {
       const r = await api<AiAnswer>(`/api/leagues/${league.id}/ai/ask`, {
         body: { ...q, previous_response_id: followUp ? previous ?? null : null },
       });
-      setTurns((ts) => ts.map((t) => (t.id === id ? { ...t, answer: r.answer, tools: r.tools_used, seconds: r.seconds, responseId: r.response_id } : t)));
+      setTurns((ts) => ts.map((t) => (t.id === id ? {
+        ...t, answer: r.answer, tradeAdvice: r.trade_advice, tools: r.tools_used, seconds: r.seconds, responseId: r.response_id,
+      } : t)));
       if (r.quota) setQuota(r.quota);
     } catch (e) {
       setTurns((ts) => ts.map((t) => (t.id === id ? {
@@ -239,6 +248,11 @@ Pick a quick question or type your own, like "Who should I stream on Thursday?" 
             {turns.map((t, i) => (
               <article key={t.id} className="turn" ref={i === turns.length - 1 ? lastRef : undefined}>
                 <div className="turn-q"><span className="who">You</span><span>{t.prompt}</span></div>
+                {t.tradeAdvice && (
+                  <Notice level={t.tradeAdvice.action === "send" ? "info" : "warn"}>
+                    <strong>{TRADE_ACTION[t.tradeAdvice.action]}.</strong> {t.tradeAdvice.reason}
+                  </Notice>
+                )}
                 {t.answer && <Markdown text={t.answer} />}
                 {t.error && <Notice level="error">{t.error}</Notice>}
                 {t.error && t.request && (
@@ -258,8 +272,7 @@ Pick a quick question or type your own, like "Who should I stream on Thursday?" 
                 )}
                 {t.tools && (
                   <div className="turn-foot">
-                    <span className="faint">Ran</span>
-                    {t.tools.length === 0 && <span className="faint">no tools</span>}
+                    <span className="faint">{t.tools.length ? "Calculations" : "No new league calculations"}</span>
                     {[...new Map(t.tools.map((u) => [u.name, u])).values()].map((u) => (
                       <Tag key={u.name} tone={u.ok ? undefined : "warn"}>{TOOL_LABELS[u.name] ?? u.name}</Tag>
                     ))}
@@ -296,18 +309,8 @@ Pick a quick question or type your own, like "Who should I stream on Thursday?" 
               ))}
             </ul>
           </Panel>
-          <Panel title="What it can look up">
-            <ul className="steps">
-              <li>Standings, power scores and playoff odds</li>
-              <li>Any roster, its weak spots and upcoming schedule</li>
-              <li>Free agents by rest-of-season value or games this week</li>
-              <li>Waiver moves simulated against your real lineup</li>
-              <li>Trade evaluation and the trade finder</li>
-              <li>The league's trades, the league vote and the admin's rulings</li>
-              <li>Matchup simulations, including benching players</li>
-              <li>Recent news and injuries (context only)</li>
-            </ul>
-            <p className="panel-foot">Your question and the tool results needed to answer it are sent to OpenAI {via}. Nothing else from your league leaves the app.</p>
+          <Panel title="League data and privacy">
+            <p className="small muted">Your question and the Courtside calculations used to answer it go to OpenAI {via}. Each answer lists the calculations it used.</p>
           </Panel>
           {status.data && enabled && <OwnKeyPanel status={status.data} />}
         </div>

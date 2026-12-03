@@ -24,6 +24,8 @@ The agent runs the same code as the rest of the app (`server/app/services/ai_too
 
 Quick questions on the page include trade ideas and completed-trade review. Asking from **Analyze**, **Target a player** or **Shop a player** runs the same engine with the submitted teams, players and package sizes and sends those results to the assistant. Completed-trade review uses the league's actual transactions, votes and rulings. Follow-ups continue the conversation through `previous_response_id`. An expired conversation can be retried as a new question.
 
+Quick questions for waivers, matchups, injuries, season outlooks, and rankings compute their league evidence before the model writes. Trade advice reports whether the engine supports sending the package, revising it, or holding your roster. An offer has to improve your projected lineup and preserve it on season averages before the assistant can recommend it.
+
 Only the question and the tool results the model asks for are sent to OpenAI. ESPN cookies, accounts and the rest of the database never leave the server.
 
 ## Where the OpenAI key lives

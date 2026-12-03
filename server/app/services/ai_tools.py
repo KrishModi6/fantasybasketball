@@ -11,9 +11,9 @@ from collections import Counter
 from typing import Any, Callable
 
 from fbb.connectors.fileimport import normalize_name
-from fbb.improve import add_drop_moves, diagnose, streaming_moves
+from fbb.improve import add_drop_moves, diagnose, lineup_plan, streaming_moves
 from fbb.matchup_sim import MatchupSimulator
-from fbb.trades import EVEN_SIZES, find_asks, find_offers, find_three_team_trades, find_trades
+from fbb.trades import EVEN_SIZES, find_asks, find_offers, find_three_team_trades, find_trades, improves_requester, worst_pct
 
 from .analysis import LeagueAnalysis
 from .present import player_detail, player_rows, team_detail
@@ -26,6 +26,19 @@ def _seen_pcts(row: dict) -> dict:
         return {}
     return {"my_change_pct_on_season_avgs": _r(row["my_seen_pct"] * 100, 1),
             "partner_change_pct_on_season_avgs": _r(row["partner_seen_pct"] * 100, 1)}
+
+
+def _finder_advice(results: dict) -> dict:
+    if results["offers"]:
+        return {"action": "send", "reason": "Start with the first qualifying package. It improves your projected lineup and clears the other team's checks."}
+    if results["closest"]:
+        return {"action": "counter", "reason": "The closest packages help your lineup but narrowly miss the partner's threshold. Change the package and run Analyze before sending it."}
+    blocked = results["requester_blocked"]
+    if blocked:
+        packages = "package" if blocked == 1 else "packages"
+        return {"action": "hold", "reason": f"{blocked} {packages} cleared the partner's lineup threshold but weakened yours on at least one estimate."}
+    return {"action": "hold", "reason": "No tested package improved your lineup and met the other team's threshold."}
+
 
 class ToolError(Exception):
     """A user-facing problem with tool arguments (unknown player, ambiguous name, ...)."""
@@ -73,6 +86,7 @@ class ToolBox:
             "what_to_ask_for": self.what_to_ask_for,
             "three_team_trade_ideas": self.three_team_trade_ideas,
             "simulate_matchup": self.simulate_matchup,
+            "lineup_choices": self.lineup_choices,
             "league_news": self.league_news,
             "league_trades": self.league_trades,
         }
@@ -148,13 +162,15 @@ class ToolBox:
                "to team Q, and Q sends one back. Rotations that help the user and that both other teams gain from, on "
                "projections and season averages.", {"team": team, "partner": {"type": "string", "description": "Optional: only rotations that "
                                                                                       "include this team."}}),
-            fn("simulate_matchup", "Monte Carlo simulation (10,000 runs) of a head-to-head week: win probabilities, score "
+            fn("simulate_matchup", "Monte Carlo simulation (6,000 runs) of a head-to-head week: win probabilities, score "
                "ranges, swing players and what happens if players sit.", {
                    "team_a": {"type": "string", "description": "Defaults to the user's team."},
                    "team_b": {"type": "string", "description": "Defaults to team A's scheduled opponent."},
                    "week": {"type": "integer", "description": "Matchup period; defaults to the current week."},
                    "sit": {"type": "array", "items": {"type": "string"}, "description": "Players to bench in the simulation."},
                }),
+            fn("lineup_choices", "Date-specific starter and bench decisions for a team's current matchup. "
+               "Use this for specific start/sit advice.", {"team": team}),
             fn("league_trades", "Completed league trades. For each: who sends whom, Courtside's numbers for every team "
                "(points per week, playoff and title odds before and after, verdict, fairness), how the league has voted on "
                "it if it went through (fair / not fair) with the user's own vote, and the league admin's ruling if there is one."),
@@ -243,12 +259,14 @@ class ToolBox:
         roster = []
         for r in d["roster"]:
             row = _slim_player(r)
-            row.update({"lineup_slot": r.get("slot"), "pts_per_week_for_team": _r(r.get("pts_per_week"), 0)})
+            row.update({"lineup_slot": r.get("slot"), "pts_per_week_for_team": _r(r.get("pts_per_week"), 0),
+                        "injury_note": r.get("injury_note")})
             roster.append(row)
+        strength = d["strength"] or {}
         return {
             "team": d["name"], "team_id": tid, "record": d["record"],
-            "power_rank": d["strength"]["rank"] if d["strength"] else None,
-            "summary": d["strength"]["explanation"]["summary"] if d["strength"] else None,
+            "power_rank": strength.get("rank"), "summary": strength.get("explanation", {}).get("summary"),
+            "playoff_odds": _r(strength.get("playoff_odds"), 3), "title_odds": _r(strength.get("title_odds"), 3),
             "roster": roster,
             "weak_spots": [{"issue": w["title"], "detail": w["detail"]} for w in report[:5]],
             "upcoming_weeks": [{"week": u["matchup_period"], "projected": _r(u["proj_mean"], 0), "sd": _r(u["proj_sd"], 0),
@@ -352,11 +370,20 @@ class ToolBox:
                 "playoff_odds": [_r(s["before_playoff_odds"], 2), _r(s["after_playoff_odds"], 2)],
                 "title_odds": [_r(s["before_title_odds"], 2), _r(s["after_title_odds"], 2)],
                 "auto_drops": [self._name(p) for p in s["auto_drops"]], "auto_adds": [self._name(p) for p in s["auto_adds"]],
+                "injury_return_cuts": [{"drop": self._name(p), "returning": self._name(back) if back else None, "date": day}
+                                       for p, back, day in s["return_drops"]],
                 "open_spot_pickups_either_way": [self._name(p) for p in s["open_spot_adds"]],
                 "valued_as_free_agent_pickup": [f"{self._name(p)} (as {self._name(fa)})" for p, fa in s["counted_as_pickups"]],
             })
+        me, *partners = ev["sides"]
+        if not improves_requester(me):
+            advice = {"action": "hold", "reason": f"This package fails the lineup improvement check for {me['team_name']}."}
+        elif ev["package_check"]["comparable"] is not True or any(worst_pct(p) < 0 for p in partners):
+            advice = {"action": "counter", "reason": "Your projected lineup improves, but the package has a player-value gap or projects a loss for another team."}
+        else:
+            advice = {"action": "send", "reason": "The package is comparable, improves your projected lineup, and clears every team's lineup checks."}
         return {"sides": sides, "lineup_fit": ev["fairness"]["label"], "lineup_reason": ev["fairness"]["reason"],
-                "package_check": ev["package_check"], "summary": ev["summary"],
+                "package_check": ev["package_check"], "summary": ev["summary"], "trade_advice": advice,
                 "players": [{k: (_r(v) if isinstance(v, float) else v) for k, v in p.items()
                              if k in ("name", "fp_pg", "ros_games", "ros_points", "vorp", "injury_status", "games_out")}
                             for p in ev["players"]]}
@@ -367,7 +394,8 @@ class ToolBox:
         checked: Counter = Counter()
         rows = find_trades(self.ctx, tid, self.a.evaluator(), 2, 2, partners, limit=6, checked=checked,
                            sizes=None if uneven else EVEN_SIZES)
-        return {"team": self.snap.team(tid).name, "simulated_packages": sum(checked.values()), "ideas": [{
+        return {"team": self.snap.team(tid).name, "simulated_packages": sum(checked.values()),
+                "trade_advice": _finder_advice({"offers": rows, "closest": [], "requester_blocked": 0}), "ideas": [{
             "partner": r["partner_name"], "give": [self._name(p) for p in r["give"]],
             "get": [self._name(p) for p in r["get"]], "my_pts_per_week_gain": _r(r["my_delta_per_week"]),
             "partner_change_pct": _r(r["partner_delta_pct"] * 100, 1), **_seen_pcts(r), "fit": r["fairness"]["label"],
@@ -397,6 +425,7 @@ class ToolBox:
                 "direction": f"{team_name} would receive {', '.join(target_names)} from {partner_name}. "
                              f"In return, {team_name} would send its own players to {partner_name}.",
                 "offered_package_sizes": sorted(sizes), "simulated_packages": sum(checked.values()),
+                "trade_advice": _finder_advice(r), "requester_blocked": r["requester_blocked"],
                 "offers": [offer(o) for o in r["offers"]],
                 "closest_refused_offers": [offer(o) for o in r["closest"]]}
 
@@ -425,6 +454,7 @@ class ToolBox:
                 "direction": f"{team_name} would send {', '.join(shop_names)} to {recipient}. "
                              f"In return, {team_name} would receive players from that team.",
                 "requested_package_sizes": sorted(sizes), "simulated_packages": sum(checked.values()),
+                "trade_advice": _finder_advice(r), "requester_blocked": r["requester_blocked"],
                 "asks": [ask(o) for o in r["offers"]], "closest_refused_asks": [ask(o) for o in r["closest"]]}
 
     def three_team_trade_ideas(self, team: str | None = None, partner: str | None = None) -> dict:
@@ -433,7 +463,8 @@ class ToolBox:
         if pt == tid:
             raise ToolError("Pick another team as the partner.")
         rows = find_three_team_trades(self.ctx, tid, self.a.evaluator(), [pt] if pt else (), limit=6)
-        return {"team": self.snap.team(tid).name, "ideas": [{
+        return {"team": self.snap.team(tid).name,
+                "trade_advice": _finder_advice({"offers": rows, "closest": [], "requester_blocked": 0}), "ideas": [{
             "moves": [{"player": self._name(m["player_id"]), "from": self.snap.team(m["from_team"]).name,
                        "to": self.snap.team(m["to_team"]).name} for m in r["moves"]],
             "my_pts_per_week_gain": _r(r["my_delta_per_week"]),
@@ -461,7 +492,9 @@ class ToolBox:
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         out = {"week": mp, "dates": [r["start"], r["end"]], "days_left": r["days_simulated"], "tie_prob": _r(r["tie_prob"], 3),
-               "sitting": [self._name(p) for p in exclude], "teams": []}
+               "sitting": [self._name(p) for p in exclude], "teams": [],
+               "swing_definition": "Difference in team win rate, in percentage points, between the player's high and "
+                                   "low production simulations. The gaps are sensitivity measures and do not add up."}
         for t in r["teams"]:
             swing = sorted(t["players"], key=lambda p: -abs(p["swing"]))[:4]
             out["teams"].append({
@@ -469,13 +502,28 @@ class ToolBox:
                 "range_80pct": [_r(t["p10"], 0), _r(t["p90"], 0)], "player_games_left": _r(t["games"]),
                 "already_scored": t["accrued"],
                 "swing_players": [{"name": p["name"], "games": _r(p["games"]), "expected_pts": _r(p["mean"], 0),
-                                   "swing_pct": _r(p["swing"] * 100, 0)} for p in swing],
+                                   "win_rate_gap_pp": _r(p["swing"] * 100, 0)} for p in swing],
             })
         if "categories" in r:
             out["categories"] = r["categories"]["rows"]
         else:
             out["expected_margin"] = _r(r["margin"]["mean"], 0)
         return out
+
+    def lineup_choices(self, team: str | None = None) -> dict:
+        tid = self.team_id(team)
+        matchup_days = set(self.ctx.matchup_days(self.snap.current_matchup_period))
+        days = []
+        for day in lineup_plan(self.ctx, tid, n_days=max(7, len(matchup_days))):
+            if day["period"] not in matchup_days or not day["starters"]:
+                continue
+            close_calls = sorted((s for s in day["starters"] if s["alternative"]), key=lambda s: s["confidence"])
+            days.append({
+                "date": day["date"], "starting_count": len(day["starters"]),
+                "lineup_choices": [{"start": s["name"], "over": s["alternative"], "slot": s["slot"],
+                                    "expected_points": _r(s["projected"])} for s in close_calls[:3]],
+            })
+        return {"team": self.snap.team(tid).name, "days": days}
 
     def league_news(self) -> dict:
         rostered = {e.player_id: t.name for t in self.snap.teams for e in t.roster}

@@ -559,8 +559,8 @@ The same check runs every morning on this season's finished weeks (`scripts/dail
   - Each player contributes their per-game production above the league's waiver level, raised to the power of 1.35 and multiplied by their expected share of games available. The exponent gives extra weight to scarce production. A player at or below waivers on both estimates is excluded from suggested packages.
   - The smaller package needs at least 72% of the larger package's value on both estimates. In points leagues those estimates use projected FP/G and season FP/G, with five games of projection blended into the season average. The best players on both sides must also be within 10% of each other by that blended average. Category leagues use projected category value per game.
   - The finder shortlists comparable packages by rest-of-season value and then simulates both lineups, including roster spots and actual schedules. The season-average simulation uses the same lineups without opening dips, return dips, rookie growth or teammate adjustments.
-  - General suggestions and three-team rotations require a projected gain for you, a season-average change of at least −0.4% for you, and no loss for partners on either estimate. They rank by the smallest lineup benefit across teams and estimates.
-  - Targeted offers allow up to a 1% lineup cost for your team on either estimate. Asks require you to meet the projected partner threshold and the −0.4% season-average floor. Targeted results rank by your projected gain. A close alternative needs comparable player value and can miss the partner's lineup threshold by at most 0.4 percentage points.
+  - All suggestions require a projected gain for your team and a nonnegative change on season averages. Partners must clear their threshold on both estimates. General suggestions and three-team rotations rank by the smallest lineup benefit across teams and estimates.
+  - Targeted results rank by your projected gain. A close alternative needs comparable player value and the same improvement for your lineup. It can miss the partner's lineup threshold by at most 0.4 percentage points.
 
 ## 7. Valuation measures
 

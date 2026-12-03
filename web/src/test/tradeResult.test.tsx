@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import { TradeResult } from "../pages/TradesPage";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import TradesPage, { TradeResult } from "../pages/TradesPage";
+import { ToastProvider } from "../lib/toast";
 import type { TradeEval, TradeSide } from "../lib/types";
 
+const api = vi.hoisted(() => vi.fn());
+vi.mock("../lib/api", () => ({ api }));
+vi.mock("../lib/queries", () => ({
+  useAiStatus: () => ({ data: { enabled: false } }),
+  useTeam: () => ({ data: { roster: [] } }),
+}));
 vi.mock("../components/Layout", () => ({
-  useLeagueCtx: () => ({ openPlayer: () => {}, teamName: (id: number) => `Team ${id}` }),
+  useLeagueCtx: () => ({
+    openPlayer: () => {}, teamName: (id: number) => `Team ${id}`, league: { id: "test" }, myTeamId: 1,
+    teams: [{ id: 1, name: "Team 1" }, { id: 2, name: "Team 2" }],
+  }),
 }));
 
 const side = (team_id: number, verdict: TradeSide["verdict"]): TradeSide => ({
@@ -31,6 +43,25 @@ const side = (team_id: number, verdict: TradeSide["verdict"]): TradeSide => ({
   before_title_odds: null,
   after_title_odds: null,
   verdict,
+});
+
+it("tells the manager to hold when their target would only come at a lineup cost", async () => {
+  api.mockResolvedValueOnce({
+    partner_id: 2, partner_name: "Team 2", get: ["17"], get_names: ["Target Player"],
+    offers: [], closest: [], requester_blocked: 36, checked: { "2-for-1": 48 },
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ToastProvider>
+        <MemoryRouter initialEntries={["/trades?tab=target&target=17&from=2"]}>
+          <TradesPage />
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("Hold your roster for now")).toBeInTheDocument();
+  expect(screen.getByText(/36 packages met the other team's threshold/)).toBeInTheDocument();
+  expect(screen.queryByText(/Top qualifying offer/)).not.toBeInTheDocument();
 });
 
 const trade = (fairness: TradeEval["fairness"], verdict: TradeSide["verdict"]): TradeEval => ({

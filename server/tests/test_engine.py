@@ -1228,7 +1228,7 @@ def _position_swap_league():
 
 def _fair_to_both(r: dict, market: _PackageValues) -> bool:
     give, get = (market.package(tuple(r[k])) for k in ("give", "get"))
-    return (r["my_delta_ros"] > 0 and r["my_seen_pct"] >= -0.004 and r["partner_delta_pct"] >= 0
+    return (r["my_delta_ros"] > 0 and r["my_seen_pct"] >= 0 and r["partner_delta_pct"] >= 0
             and r["partner_seen_pct"] >= 0 and give is not None and get is not None and give.matches(get))
 
 
@@ -1312,7 +1312,7 @@ def test_holds_up_needs_the_partner_to_gain_on_both_sets_of_numbers():
     assert holds_up(me, {"delta_pct": 0.001, "seen_delta_pct": 0.002}, 0.0)
     assert not holds_up(me, {"delta_pct": 0.001, "seen_delta_pct": -0.002}, 0.0)  # a loss on what they see
     assert not holds_up(me, {"delta_pct": -0.001, "seen_delta_pct": 0.002}, 0.0)  # a loss on the projection
-    assert not holds_up({**me, "seen_delta_pct": -0.01}, {"delta_pct": 0.0, "seen_delta_pct": 0.0}, 0.0)
+    assert not holds_up({**me, "seen_delta_pct": -0.002}, {"delta_pct": 0.0, "seen_delta_pct": 0.0}, 0.0)
     assert holds_up({"delta_pct": 0.01, "seen_delta_pct": None}, {"delta_pct": 0.0, "seen_delta_pct": None}, 0.0)
     assert worst_pct(TradeSide(1, "A", [], [], delta_pct=0.02, seen_delta_pct=-0.01)) == -0.01
 
@@ -1542,7 +1542,8 @@ def test_offer_finder_prices_the_players_you_pick():
     gains = [o["my_delta_ros"] for o in r["offers"]]
     assert gains == sorted(gains, reverse=True)  # best for you first
     mine = set(ctx.team_roster(2))
-    assert all(set(o["give"]) <= mine and min(o["partner_delta_pct"], o["partner_seen_pct"]) >= 0
+    assert all(set(o["give"]) <= mine and o["my_delta_pct"] > 0 and o["my_seen_pct"] >= 0
+               and min(o["partner_delta_pct"], o["partner_seen_pct"]) >= 0
                for o in r["offers"])
     assert not r["closest"]
 
@@ -1570,7 +1571,7 @@ def test_ask_finder_prices_what_you_shop():
     assert gains == sorted(gains, reverse=True)  # the most you can ask for first
     theirs = set(ctx.team_roster(3))
     assert all(o["give"] == [shop] and set(o["get"]) <= theirs and o["partner_delta_pct"] >= 0
-               and o["partner_seen_pct"] >= 0 and o["my_delta_pct"] >= 0 and o["my_seen_pct"] >= -0.004
+               and o["partner_seen_pct"] >= 0 and o["my_delta_pct"] > 0 and o["my_seen_pct"] >= 0
                for o in r["offers"])
     assert not r["closest"]
 
@@ -1582,14 +1583,16 @@ def test_ask_finder_prices_what_you_shop():
     assert max(Counter(o["partner_id"] for o in every["offers"]).values(), default=0) <= 3  # spread across teams
 
 
-@pytest.mark.parametrize(("my_pct", "partner_pct", "close"), [
-    (0.005, -0.002, True),
-    (0.005, -0.02, False),
-    (-0.02, -0.002, False),
-    (-0.02, 0.005, False),
+@pytest.mark.parametrize(("my_pct", "my_seen", "partner_pct", "close", "blocked"), [
+    (0.005, 0.005, -0.002, True, False),
+    (0.005, 0.005, -0.02, False, False),
+    (-0.002, 0.005, -0.002, False, False),
+    (-0.002, 0.005, 0.005, False, True),
+    (0.005, -0.002, 0.005, False, True),
+    (0.005, -0.002, -0.002, False, False),
 ])
-def test_closest_targeted_offers_require_a_small_partner_loss_and_reasonable_cost(
-        monkeypatch, my_pct, partner_pct, close):
+def test_target_search_protects_the_requester_on_both_estimates(
+        monkeypatch, my_pct, my_seen, partner_pct, close, blocked):
     from fbb.trades import find_offers
 
     _, ctx = _position_swap_league()
@@ -1600,6 +1603,7 @@ def test_closest_targeted_offers_require_a_small_partner_loss_and_reasonable_cos
         result = evaluate(*args, **kwargs)
         mine, partner = result["sides"]
         mine["delta_pct"] = my_pct
+        mine["seen_delta_pct"] = my_seen
         partner["seen_delta_pct"] = partner_pct  # the partner gains on projections in this fixture
         return result
 
@@ -1608,6 +1612,7 @@ def test_closest_targeted_offers_require_a_small_partner_loss_and_reasonable_cos
     result = find_offers(ctx, 2, [target], ev, frozenset({1}))
     assert result["offers"] == []
     assert bool(result["closest"]) is close
+    assert bool(result["requester_blocked"]) is blocked
 
 
 def test_ask_finder_rejects_bad_picks(snapshot):
@@ -1649,7 +1654,7 @@ def test_three_team_finder_rotates_one_player_each(snapshot):
         assert r["give"] == [next(m["player_id"] for m in r["moves"] if m["from_team"] == 1)]
         assert r["get"] == [next(m["player_id"] for m in r["moves"] if m["to_team"] == 1)]
         assert [s["team_id"] for s in r["partners"]] == [p, q]
-        assert all(s["delta_pct"] >= 0 and s["seen_pct"] >= 0 for s in r["partners"]) and r["my_seen_pct"] >= -0.004
+        assert all(s["delta_pct"] >= 0 and s["seen_pct"] >= 0 for s in r["partners"]) and r["my_seen_pct"] >= 0
     assert max(Counter(frozenset(r["teams"][1:]) for r in rows).values(), default=0) <= 2
 
     with_3 = find_three_team_trades(ctx, 1, ev, partners=[3], candidates=20)

@@ -14,6 +14,7 @@ export const TOOL_LABELS: Record<string, string> = {
   three_team_trade_ideas: "Trade finder",
   league_trades: "League trades and votes",
   simulate_matchup: "Matchup simulation",
+  lineup_choices: "Daily lineup",
   league_news: "News",
 };
 

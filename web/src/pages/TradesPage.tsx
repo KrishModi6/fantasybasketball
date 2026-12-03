@@ -667,7 +667,7 @@ function OfferResults({ data, search, onLoad }: { data: TradeOffers; search: Tar
   const analyze = (o: TradeOffer) => onLoad(twoTeam(search.team, data.partner_id, o.give, data.get));
   const best = data.offers[0];
   const prompt = best ? `Compare the qualifying offers for ${want} and draft a message for the best one.`
-    : `Explain why the search found no qualifying offers for ${want}.`;
+    : `Tell me whether to hold or revise the offer for ${want} and explain why.`;
   const askAi = ai.data?.enabled && (
     <div className="toolbar">
       <Link className="btn" to={askPath(league.id, { prompt })}
@@ -679,22 +679,21 @@ function OfferResults({ data, search, onLoad }: { data: TradeOffers; search: Tar
     return (
       <div className="stack">
         <Panel>
-          <Empty title={`No fair offer found for ${want}`}>
-            {data.closest.length ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team."
-              : Object.keys(data.checked).length ? "The comparable packages fell short on lineup fit." : "No comparable offer matched these players and package sizes."}
+          <Empty title={data.closest.length ? `Revise the offer for ${want}` : `Hold your roster for now`}>
+            <SearchShortfall closest={data.closest.length} blocked={data.requester_blocked} checked={data.checked}
+              noPackage={`No comparable offer matched the selected package sizes for ${want}.`} />
           </Empty>
         </Panel>
-        {data.closest.length > 0 && <OfferTable title="Closest offers" offers={data.closest} show="give" onAnalyze={analyze} />}
+        {data.closest.length > 0 && <OfferTable title="Near misses to analyze" offers={data.closest} show="give" onAnalyze={analyze} />}
         {askAi}
       </div>
     );
   }
-  const costsYou = best.my_delta_ros < 0;
   return (
     <div className="stack">
-      <Notice level={costsYou ? "warn" : "info"}>
-        <strong>Best offer for {want}:</strong> {andList(best.give_names)}. Your team: {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {data.partner_name}: {signedPct(best.partner_delta_pct)}.
-        {costsYou && <> Your current lineup projects to score more. Use <strong>Analyze</strong> to see how the trade changes it.</>}
+      <Notice>
+        <strong>Top qualifying offer for {want}</strong>
+        <div>Send {andList(best.give_names)}. Your lineup gains {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {data.partner_name} projects {signedPct(best.partner_delta_pct)}.</div>
       </Notice>
       {[1, 2, 3].map((n) => {
         const group = data.offers.filter((o) => o.give.length === n);
@@ -703,6 +702,16 @@ function OfferResults({ data, search, onLoad }: { data: TradeOffers; search: Tar
       {askAi}
     </div>
   );
+}
+
+function SearchShortfall({ closest, blocked = 0, checked, noPackage }: {
+  closest: number; blocked?: number; checked: Record<string, number>; noPackage: string;
+}) {
+  if (closest > 0) return <>The packages below help your lineup and narrowly miss the other team's lineup threshold.</>;
+  if (blocked > 0) {
+    return <>{count(blocked, "package")} met the other team's threshold but weakened your lineup on at least one estimate.</>;
+  }
+  return <>{Object.keys(checked).length ? "The comparable packages fell short on lineup fit." : noPackage}</>;
 }
 
 /** Two-team trades with one side fixed: the other side (what you give, or what you get), and the team if they vary. */
@@ -844,13 +853,12 @@ function AskResults({ data, search, onLoad }: { data: TradeAsks; search: ShopSea
     return (
       <div className="stack">
         <Panel>
-          <Empty title={`No fair return for ${shopping}${data.partner_name ? ` from ${data.partner_name}` : ""}`}>
-            {data.closest.length
-              ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team."
-              : Object.keys(data.checked).length ? "The comparable packages fell short on lineup fit." : "No comparable return matched these players and package sizes."}
+          <Empty title={data.closest.length ? `Revise the ask for ${shopping}` : `Keep ${shopping} for now`}>
+            <SearchShortfall closest={data.closest.length} blocked={data.requester_blocked} checked={data.checked}
+              noPackage="No comparable return matched these players and package sizes." />
           </Empty>
         </Panel>
-        {data.closest.length > 0 && <OfferTable title="Closest asks" offers={data.closest} show="get" withTeam={everyTeam} onAnalyze={analyze} />}
+        {data.closest.length > 0 && <OfferTable title="Near misses to analyze" offers={data.closest} show="get" withTeam={everyTeam} onAnalyze={analyze} />}
         {askAi}
       </div>
     );

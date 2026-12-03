@@ -427,7 +427,7 @@ export interface TradeSuggestion {
 /** A row of the offer and ask finders: a whole two-team trade, one side of which was picked. */
 export type TradeOffer = TradeSuggestion;
 
-/** What to offer for players on another team: offers the partner accepts, else the closest refusals. */
+/** Lineup-improving offers, with near misses and packages rejected because they cost your team. */
 export interface TradeOffers {
   partner_id: number;
   partner_name: string;
@@ -435,6 +435,7 @@ export interface TradeOffers {
   get_names: string[];
   offers: TradeOffer[];
   closest: TradeOffer[];
+  requester_blocked?: number;
   checked: Record<string, number>;
 }
 
@@ -446,6 +447,7 @@ export interface TradeAsks {
   give_names: string[];
   offers: TradeOffer[];
   closest: TradeOffer[];
+  requester_blocked?: number;
   checked: Record<string, number>;
 }
 
@@ -645,6 +647,7 @@ export interface AiAnswer {
   tools_used: { name: string; args: Record<string, unknown>; ok: boolean }[];
   seconds: number;
   quota: { device_used: number; device_limit: number; resets_at: string } | null;
+  trade_advice?: { action: "send" | "counter" | "hold"; reason: string };
 }
 
 export interface BreakoutRow {
