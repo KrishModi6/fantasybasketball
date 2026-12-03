@@ -13,14 +13,10 @@ free agent counts as one when he's traded away or dropped: every roster spot is
 worth at least a free agent, so packing two or three such players into a deal
 for one good player buys nothing.
 
-A suggested trade also has to look fair to the people making it. The other manager judges a trade on the
-numbers ESPN shows them, each player's season average, not on Courtside's projections. So every trade is
-scored a second time on those numbers ("seen", SeenContext), and the finders list a trade only if it holds up
-in both: the partner doesn't lose more than min_partner_pct in either, and it doesn't look like a loss to you
-on the season numbers either. Before this, ranking by your gain among trades the partner's projection barely
-accepted picked the trades where Courtside's projection and the season numbers disagree most: rookies
-projected to climb and players back from a 1-game sample went out for stars, deals the other manager would
-laugh at.
+The finders first compare the players changing hands. They value production above waivers, give more
+weight to top players, and account for injuries without giving a player extra trade value for a busier
+schedule. Packages must be comparable on projections and on season averages. The lineup simulation
+then checks how each plausible package fits both teams on those same views (SeenContext).
 """
 
 from __future__ import annotations
@@ -35,7 +31,7 @@ from itertools import combinations, permutations
 from .context import IR_STATUSES, AnalysisContext, WindowResult
 from .schedule import date_of
 from .strength import MatchupModel, simulate_season, team_windows
-from .valuation import player_values
+from .valuation import player_values, replacement_fp
 
 ADVANTAGE_PCT = 0.01  # +/-1% of rest-of-season output separates good/neutral/bad
 SIM_RUNS = 3000
@@ -63,11 +59,19 @@ SEEN_PRIOR_GAMES = 5
 # FP/G): managers judge a deal by its best player first, so one giving up a 46 FP/G player for two at 39 and 35
 # says no, whatever games left and a freed roster spot add up to on paper.
 STAR_GAP = 0.10
+# Package value uses a premium for scarce production. The smaller package must carry at least this
+# share of the larger one's value in each view.
+PACKAGE_VALUE_POWER = 1.35
+MIN_PACKAGE_SHARE = 0.72
 # What a suggestion may cost the other team (fraction of rest-of-season output), on Courtside's projection and on
 # the season numbers they see: nothing. A suggestion has to be one Courtside thinks is fair to them too.
 MIN_PARTNER_PCT = 0.0
 # What a suggestion may look like it costs you on the season numbers, when Courtside's projection says you gain.
 MY_SEEN_FLOOR = -0.004
+# A targeted offer can cost the requesting team up to 1%. A close alternative must miss the partner's
+# lineup threshold by at most this much, after passing the same player-value check as an offer.
+TARGET_COST_FLOOR = -ADVANTAGE_PCT
+CLOSEST_MARGIN = 0.004
 
 
 def seen_fp_pg(pr) -> float:
@@ -229,7 +233,7 @@ class TradeEvaluator:
         self._base_sim: dict | None = None
         self._completed: dict[frozenset, dict] = {}  # finished trades, scored once per set of league data
         self._seen: TradeEvaluator | None = None  # the same league on the season numbers (seen()), built once
-        # Each player's seen FP/G, for the best-player check (stars_ok); None in a category league.
+        # Each player's seen FP/G, for the finder; None in a category league.
         self.seen_fp = {pid: seen_fp_pg(pr) for pid, pr in ctx.proj.items()} if ctx.is_points else None
         # One evaluator serves every request for a league, from several threads at once (the trade pages, the
         # board refresh, the assistant): the caches above are read and changed under this lock.
@@ -575,19 +579,53 @@ def _top(fp: dict[str, float], players) -> float:
     return max((fp[p] for p in players), default=0.0)
 
 
-def stars_ok(fp: dict[str, float] | None, sends: dict[int, dict[str, int]],
-             teams: Collection[int] | None = None) -> bool:
-    """Whether every team (or each of ``teams``) gets back a player within STAR_GAP of the best one it sends, on
-    seen FP/G (``fp``; None, in a category league, passes). In a two-team trade that's the best player in the
-    deal coming back with one nearly as good."""
-    if fp is None:
+@dataclass(frozen=True)
+class _PackageValue:
+    projected: float
+    seen: float
+    best_seen: float
+
+    def matches(self, other: _PackageValue) -> bool:
+        if min(self.best_seen, other.best_seen) < (1 - STAR_GAP) * max(self.best_seen, other.best_seen):
+            return False
+        for first, second in ((self.projected, other.projected), (self.seen, other.seen)):
+            if min(first, second) <= 0 or min(first, second) < MIN_PACKAGE_SHARE * max(first, second):
+                return False
         return True
-    gets: dict[int, list[str]] = {t: [] for t in sends}
-    for out in sends.values():
-        for p, to in out.items():
-            gets[to].append(p)
-    return all(_top(fp, gets[t]) >= (1 - STAR_GAP) * _top(fp, out)
-               for t, out in sends.items() if out and (teams is None or t in teams))
+
+
+class _PackageValues:
+    """Independent of roster fit and schedule volume. Waiver pickups carry no trade value."""
+
+    def __init__(self, ev: TradeEvaluator):
+        ctx = ev.ctx
+        seen = ev.seen()
+        self.fp = ev.seen_fp
+        self.projected = self.above_waivers(ctx)
+        self.seen = self.projected if seen is None else self.above_waivers(seen.ctx)
+
+    @staticmethod
+    def above_waivers(ctx: AnalysisContext) -> dict[str, float]:
+        waiver = replacement_fp(ctx)
+        days = set(ctx.days)
+        scheduled = {team: len(games & days) for team, games in ctx.team_days.items()}
+        values = {}
+        for pid, pr in ctx.proj.items():
+            games = scheduled.get(pr.pro_team, 0)
+            available = pr.availability * max(1 - pr.games_out / games, 0.0) if games else 0.0
+            values[pid] = max(ctx.value_pg[pid] - waiver, 0.0) ** PACKAGE_VALUE_POWER * available
+        return values
+
+    def package(self, players: tuple[str, ...]) -> _PackageValue | None:
+        if any(self.projected[p] <= 0 and self.seen[p] <= 0 for p in players):
+            return None
+        return _PackageValue(sum(self.projected[p] for p in players), sum(self.seen[p] for p in players),
+                             _top(self.fp, players) if self.fp is not None else 0.0)
+
+
+def _mutual_fit(me: dict, partners: list[dict]) -> tuple[float, float]:
+    """Prefer trades with a stronger lineup case for every manager."""
+    return min(worst_pct(me), *(worst_pct(p) for p in partners)), me["delta_ros"]
 
 
 def _row(ctx: AnalysisContext, pt: int, give, get, r: dict) -> dict:
@@ -635,20 +673,18 @@ def find_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeEvaluator | 
     Package sizes: the (give, get) pairs in ``sizes`` (EVEN_SIZES for 1-for-1 and 2-for-2); else with
     exact=True only max_give-for-max_get; else every size up to max_give-for-max_get. Stage 1 scores every
     package pair by raw ROS value (with roster-spot replacement), on Courtside's projection and on the season
-    numbers, and keeps plausible ones where the best player in the deal comes back with one nearly as good
-    (stars_ok); stage 2 runs the full lineup simulation for both teams on the best candidates; results are
-    ranked by our gain among trades that hold up for both teams on both sets of numbers (holds_up). If given,
+    numbers, and keeps exchanges of comparable players. Stage 2 runs the full lineup simulation and
+    ranks qualifying deals by how much they help the team that benefits least. If given,
     `checked` counts the packages fully simulated per size ("2-for-1": 22, ...).
     """
     ev = evaluator or TradeEvaluator(ctx)
+    market = _PackageValues(ev)
     vals, cost, replacement = _screen_values(ctx, ev)
     seen = _seen_screen(ev)
     svals, scost, srepl = seen or (vals, cost, replacement)
     mine = ctx.team_roster(team_id)
     mine_open = _open_spots(ctx, team_id, mine)
     my_slack = _slack(ev, team_id, MY_SEEN_FLOOR)
-    fp = ev.seen_fp
-    keep = 1 - STAR_GAP
     partners = partners or [t.id for t in ctx.s.teams if t.id != team_id]
     if sizes:
         allowed = set(sizes)
@@ -657,29 +693,32 @@ def find_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeEvaluator | 
     else:
         allowed = {(g, r) for g in range(1, max_give + 1) for r in range(1, max_get + 1)}
 
-    def packages(roster: list[str], counts: set[int]) -> list[tuple[tuple[str, ...], float, float, float, float]]:
+    def packages(roster: list[str], counts: set[int]) -> list[tuple[tuple[str, ...], float, float, float, float, _PackageValue]]:
         """Every package of `counts` players with its raw value and what losing it costs, then the same on the
         season numbers, summed once each."""
         out = []
         for n in sorted(counts):
-            out.extend((p, sum(vals[x] for x in p), sum(cost[x] for x in p), sum(svals[x] for x in p),
-                        sum(scost[x] for x in p), _top(fp, p) if fp else 0.0) for p in combinations(roster, n))
+            for p in combinations(roster, n):
+                value = market.package(p)
+                if value is not None:
+                    out.append((p, sum(vals[x] for x in p), sum(cost[x] for x in p),
+                                sum(svals[x] for x in p), sum(scost[x] for x in p), value))
         return out
 
     # 3-for-3 pairs 286 packages a side on a 13-man roster, so this loop stays lean: package values are
     # summed once, and the roster spot math only runs for uneven sizes (even trades free no spot).
-    my_pkgs = [pk for pk in packages(mine, {g for g, _ in allowed}) if all(vals[x] > replacement * 0.5 for x in pk[0])]
+    my_pkgs = packages(mine, {g for g, _ in allowed})
     pre: list[tuple[float, int, tuple, tuple]] = []
     for pt in partners:
         theirs = ctx.team_roster(pt)
         theirs_open = _open_spots(ctx, pt, theirs)
         slack = _slack(ev, pt, min_partner_pct)  # raw value the screen lets them lose
         their_pkgs = packages(theirs, {r for _, r in allowed})
-        for give, v_out, c_out, sv_out, sc_out, t_out in my_pkgs:
-            for get, v_in, c_in, sv_in, sc_in, t_in in their_pkgs:
+        for give, v_out, c_out, sv_out, sc_out, package_out in my_pkgs:
+            for get, v_in, c_in, sv_in, sc_in, package_in in their_pkgs:
                 if (len(give), len(get)) not in allowed:
                     continue
-                if v_in < 0.7 * v_out or v_in > 1.6 * v_out or t_in < keep * t_out or t_out < keep * t_in:
+                if v_in < 0.7 * v_out or v_in > 1.6 * v_out or not package_out.matches(package_in):
                     continue
                 my_raw, their_raw = v_in - c_out, v_out - c_in
                 my_seen, their_seen = sv_in - sc_out, sv_out - sc_in
@@ -709,15 +748,15 @@ def find_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeEvaluator | 
         a, b = r["sides"]
         if a["delta_ros"] <= 0 or not holds_up(a, b, min_partner_pct):
             continue
-        results.append(_row(ctx, pt, give, get, r))
-    results.sort(key=lambda x: -x["my_delta_ros"])
+        results.append((_mutual_fit(a, [b]), _row(ctx, pt, give, get, r)))
+    results.sort(key=lambda item: item[0], reverse=True)
     # Diversify: at most 3 suggestions per partner and per outgoing player, and room for every package
     # size the user asked for (half the list at most for any one of 1-for-1, 2-for-1, 2-for-2, ...,
     # unless only one size was asked for).
     shape_cap = limit if len(allowed) == 1 else max(limit // 2, 1)
     counts: Counter = Counter()
     out = []
-    for r in results:
+    for _, r in results:
         keys = [("partner", r["partner_id"]), *(("give", p) for p in r["give"]),
                 ("shape", len(r["give"]), len(r["get"]))]
         caps = [3, *(3 for _ in r["give"]), shape_cap]
@@ -742,9 +781,8 @@ def _shortlist(pre: list[tuple[float, int, tuple, tuple]], candidates: int, n_sh
     caps = {"shape": max(candidates // n_shapes, 8), "partner": max(candidates // max(n_partners, 1), 6),
             "package": 2, "player": 4}
     counts: Counter = Counter()
-    # The very best quick scores always get simulated, whatever their mix.
-    chosen: list[tuple[int, tuple, tuple]] = [(pt, give, get) for _, pt, give, get in pre[: int(candidates * TOP_SHARE)]]
-    picked: set[tuple[int, tuple, tuple]] = set(chosen)
+    chosen: list[tuple[int, tuple, tuple]] = []
+    picked: set[tuple[int, tuple, tuple]] = set()
     for relaxed in (False, True):
         for _, pt, give, get in pre:
             if len(chosen) >= candidates:
@@ -768,12 +806,10 @@ def find_offers(ctx: AnalysisContext, team_id: int, targets: list[str], evaluato
                 min_partner_pct: float = MIN_PARTNER_PCT, checked: Counter | None = None) -> dict:
     """What to offer for one to three players on another team.
 
-    What you get is fixed. Every package of your players in the ``give_counts`` sizes is screened by raw
-    ROS value (with roster-spot replacement), the most promising are fully simulated for both teams, and
-    the offers the partner accepts (as in find_trades: falls no more than min_partner_pct on the projection
-    or the season numbers, and gets a player nearly as good as the best one it sends) are ranked by your gain, so the first is the cheapest offer that should get it done. If none
-    qualifies, ``closest`` holds the offers the partner refuses by the least. ValueError (with a message
-    for the user) if the targets aren't 1 to 3 players on one other team.
+    What you get is fixed. Comparable packages of your players are screened by raw ROS value and
+    simulated for both lineups. Offers that meet the partner's lineup threshold and cost you at most
+    1% on either view are ranked by your projected gain. When there are none, ``closest`` holds
+    comparable offers that narrowly missed the partner's threshold.
     """
     targets = list(dict.fromkeys(targets))
     if not targets:
@@ -811,10 +847,8 @@ def find_asks(ctx: AnalysisContext, team_id: int, players: list[str], partner: i
               checked: Counter | None = None) -> dict:
     """What to ask for one to three of your players from a team that wants them (partner=None: every team).
 
-    The mirror of find_offers: what you give is fixed, and every package of the partner's players in the
-    ``get_counts`` sizes is screened, simulated and ranked the same way, so the first is the most you can
-    ask for that the partner's projection still accepts. ValueError (with a message for the user) if the
-    players aren't 1 to 3 of your own.
+    What you give is fixed. Comparable returns must also meet both teams' lineup thresholds and
+    are ranked by your projected gain.
     """
     players = list(dict.fromkeys(players))
     if not players:
@@ -851,19 +885,17 @@ def _package_search(ctx: AnalysisContext, ev: TradeEvaluator, team_id: int, part
     """Two-team trades with one side fixed, for find_offers and find_asks.
 
     With fixed_is_mine, ``fixed`` is what team_id sends and the packages come from each partner's roster;
-    otherwise ``fixed`` is what team_id gets and the packages are team_id's own. Every package of ``counts``
-    players is screened by raw ROS value (with roster-spot replacement), on Courtside's projection and on the
-    season numbers, the most promising are fully simulated for both teams, and the trades the partner accepts
-    (falls no more than min_partner_pct on either and gets a player back nearly as good as the best one it
-    sends, as in find_trades) are ranked by team_id's gain. An ask (fixed_is_mine) also has to be fair to
-    team_id as find_trades' suggestions are (holds_up, stars_ok): one that costs it isn't worth asking for. An
-    offer is what you'd pay for players you picked, so it may cost you. Returns those, diversified, and, when
-    there are none, the refusals that came closest.
+    otherwise ``fixed`` is what team_id gets and the packages are team_id's own. Close alternatives
+    must pass the same player-value and requesting-team checks as accepted packages.
     """
     vals, cost, replacement = _screen_values(ctx, ev)
-    views = [(vals, cost, replacement), *([_seen_screen(ev)] if ev.seen() is not None else [])]
-    fp = ev.seen_fp
-    keep = 1 - STAR_GAP
+    seen = _seen_screen(ev)
+    views = [(vals, cost, replacement)] + ([seen] if seen is not None else [])
+    market = _PackageValues(ev)
+    fixed_package = tuple(fixed)
+    fixed_value = market.package(fixed_package)
+    if fixed_value is None:
+        return [], []
     mine = ctx.team_roster(team_id)
     mine_open = _open_spots(ctx, team_id, mine)
     pre: list[tuple[float, int, tuple, tuple]] = []
@@ -873,18 +905,17 @@ def _package_search(ctx: AnalysisContext, ev: TradeEvaluator, team_id: int, part
         slack = _slack(ev, pt, min_partner_pct)  # as in find_trades
         for n in sorted(counts):
             for pkg in combinations(theirs if fixed_is_mine else mine, n):
-                if not all(vals[x] > replacement * 0.5 for x in pkg):
+                value = market.package(pkg)
+                if value is None or not fixed_value.matches(value):
                     continue
-                give, get = (tuple(fixed), pkg) if fixed_is_mine else (pkg, tuple(fixed))
+                give, get = (fixed_package, pkg) if fixed_is_mine else (pkg, fixed_package)
                 my_raw = (sum(vals[x] for x in get) - sum(cost[x] for x in give)
                           + _spot_adjust(cost, replacement, mine, give, len(get), mine_open))
                 # What the partner loses on the worse of the projection and the season numbers.
                 their_raw = min(sum(v[x] for x in give) - sum(c[x] for x in get)
                                 + _spot_adjust(c, rep, theirs, get, len(give), theirs_open) for v, c, rep in views)
-                # A partner giving up its best player for less says no (stars_ok): those go to the bottom.
-                refuses = bool(fp) and _top(fp, give) < keep * _top(fp, get)
                 score = my_raw + PARTNER_LOSS_WEIGHT * min(their_raw + slack, 0.0)
-                pre.append((score - (1e9 if refuses else 0.0), pt, give, get))
+                pre.append((score, pt, give, get))
     pre.sort(key=lambda x: -x[0])
 
     def varied(pt: int, give: tuple, get: tuple) -> list[tuple]:
@@ -905,13 +936,17 @@ def _package_search(ctx: AnalysisContext, ev: TradeEvaluator, team_id: int, part
         except ValueError:
             continue
         a, b = r["sides"]
-        row = _row(ctx, pt, give, get, r)
-        sends = {team_id: {p: pt for p in give}, pt: {p: team_id for p in get}}
-        if worst_pct(b) < min_partner_pct or not stars_ok(fp, sends, [pt]):
-            refused.append(row)
-        elif not fixed_is_mine or (a["delta_pct"] >= min_partner_pct and holds_up(a, b, min_partner_pct)
-                                   and stars_ok(fp, sends, [team_id])):
-            accepted.append(row)
+        if fixed_is_mine:
+            my_seen = a["seen_delta_pct"]
+            if a["delta_pct"] < min_partner_pct or (my_seen is not None and my_seen < MY_SEEN_FLOOR):
+                continue
+        elif worst_pct(a) < TARGET_COST_FLOOR:
+            continue
+        partner_pct = worst_pct(b)
+        if partner_pct >= min_partner_pct:
+            accepted.append(_row(ctx, pt, give, get, r))
+        elif partner_pct >= min_partner_pct - CLOSEST_MARGIN:
+            refused.append((partner_pct, _row(ctx, pt, give, get, r)))
     accepted.sort(key=lambda x: -x["my_delta_ros"])
     # Diversify as find_trades does: at most 3 built on any one varied player (and, across teams, any one
     # team), and room for every package size asked for.
@@ -919,8 +954,8 @@ def _package_search(ctx: AnalysisContext, ev: TradeEvaluator, team_id: int, part
                      {"size": limit if len(counts) == 1 else max(limit // 2, 1), "player": 3,
                       "partner": 3 if len(partners) > 1 else limit}, limit)
     # Closest first: the refusals the partner turns down by the least, on its worse set of numbers.
-    refused.sort(key=lambda x: -worst_pct({"delta_pct": x["partner_delta_pct"], "seen_delta_pct": x["partner_seen_pct"]}))
-    return offers, [] if offers else refused[:3]
+    refused.sort(key=lambda item: (item[0], item[1]["my_delta_ros"]), reverse=True)
+    return offers, [] if offers else [row for _, row in refused[:3]]
 
 
 def find_three_team_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeEvaluator | None = None,
@@ -933,23 +968,19 @@ def find_three_team_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeE
     is screened by raw ROS value as in find_trades, the most promising are fully simulated for all three
     teams, and the rotations that hold up for all three as find_trades' do (neither partner falls more than
     min_partner_pct on the projection or the season numbers, you don't look like losing on the season numbers,
-    and each team gets a player nearly as good as the one it sends) are ranked by team_id's gain. With
+    and each team gets a comparable player) are ranked by how much they help the team that benefits least. With
     ``partners`` (one or two teams), only rotations that include all of them.
     """
     want = set(partners)
     if len(want) > 2 or team_id in want:
         raise ValueError("Pick up to two other teams")
     ev = evaluator or TradeEvaluator(ctx)
-    vals, cost, replacement = _screen_values(ctx, ev)
+    vals, cost, _ = _screen_values(ctx, ev)
     others = [t.id for t in ctx.s.teams if t.id != team_id]
-    pools = {t: [p for p in ctx.team_roster(t) if vals[p] > replacement * 0.5] for t in [team_id, *others]}
+    market = _PackageValues(ev)
+    pools = {t: [(p, value) for p in ctx.team_roster(t) if (value := market.package((p,))) is not None]
+             for t in [team_id, *others]}
     slack = {t: _slack(ev, t, min_partner_pct) for t in others}  # as in find_trades
-    fp = ev.seen_fp
-    keep = 1 - STAR_GAP
-
-    def close(x: str, y: str) -> bool:
-        """Each of the two is within STAR_GAP of the other on seen FP/G (stars_ok for a one-player swap)."""
-        return not fp or (fp[x] >= keep * fp[y] and fp[y] >= keep * fp[x])
 
     def plausible(v_in: float, v_out: float, loss: float) -> bool:
         """Gets 70-160% of what it gives and loses no more than `loss` of the bigger side, as find_trades screens."""
@@ -959,15 +990,15 @@ def find_three_team_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeE
     for p, q in permutations(others, 2):
         if not want <= {p, q}:
             continue
-        for a in pools[team_id]:  # you send a to P
+        for a, av in pools[team_id]:  # you send a to P
             va = vals[a]
-            for b in pools[p]:  # P gets a and sends b to Q
+            for b, bv in pools[p]:  # P gets a and sends b to Q
                 vb = vals[b]
-                if not plausible(va, vb, 0.12) or not close(a, b):
+                if not plausible(va, vb, 0.12) or not av.matches(bv):
                     continue
-                for c in pools[q]:  # Q gets b and sends c to you
+                for c, cv in pools[q]:  # Q gets b and sends c to you
                     vc = vals[c]
-                    if not (plausible(vb, vc, 0.12) and plausible(vc, va, 0.15) and close(b, c) and close(c, a)):
+                    if not (plausible(vb, vc, 0.12) and plausible(vc, va, 0.15) and bv.matches(cv) and cv.matches(av)):
                         continue
                     # As in find_trades: what each team gets, less what losing its player costs.
                     partners_raw = min(va - cost[b] + slack[p], 0.0) + min(vb - cost[c] + slack[q], 0.0)
@@ -989,18 +1020,19 @@ def find_three_team_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeE
         me, *them = r["sides"]
         if me["delta_ros"] <= 0 or not holds_up(me, them, min_partner_pct):
             continue
-        results.append({
+        results.append((_mutual_fit(me, them), {
             "teams": r["teams"], "moves": r["moves"], "give": [a], "get": [c],
             "my_delta_ros": me["delta_ros"], "my_delta_per_week": me["delta_per_week"], "my_delta_pct": me["delta_pct"],
             "my_seen_pct": me["seen_delta_pct"],
             "partners": [{"team_id": s["team_id"], "team_name": s["team_name"], "delta_ros": s["delta_ros"],
                           "delta_pct": s["delta_pct"], "seen_pct": s["seen_delta_pct"]} for s in them],
             "fairness": r["fairness"], "summary": r["summary"],
-        })
-    results.sort(key=lambda x: -x["my_delta_ros"])
+        }))
+    results.sort(key=lambda item: item[0], reverse=True)
     # At most 2 rotations with any one pair of partners (unless both were picked), and 3 built on any one
     # player you send or get.
-    return _spread(results, lambda r: [("pair", frozenset(r["teams"][1:])), ("give", r["give"][0]), ("get", r["get"][0])],
+    return _spread([row for _, row in results],
+                   lambda r: [("pair", frozenset(r["teams"][1:])), ("give", r["give"][0]), ("get", r["get"][0])],
                    {"pair": limit if len(want) == 2 else 2, "give": 3, "get": 3}, limit)
 
 

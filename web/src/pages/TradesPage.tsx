@@ -416,11 +416,11 @@ function TwoTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
         <button className="btn primary" onClick={() => setRun((n) => n + 1)} disabled={q.isFetching}>{q.isFetching ? "Searching…" : "Search"}</button>
       </div>
       <p className="small muted">
-        Screens every package by rest-of-season value, then fully simulates the most promising for both teams. Listed only if the other team gains, both on Courtside's projections and on the season averages its manager sees on ESPN, and gets back a player nearly as good as the best one it sends; ranked by your gain.
+        Compares the players on both sides, then simulates how comparable packages fit each lineup. Trades with a stronger benefit for both teams rank higher.
       </p>
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && <LoadingBlock rows={6} />}
-      {q.data && q.data.suggestions.length === 0 && <Panel><Empty title="No mutually acceptable trades found">Try a larger package or a different partner.</Empty></Panel>}
+      {q.data && q.data.suggestions.length === 0 && <Panel><Empty title="No trade met both teams' thresholds">Try a different package size or trade partner.</Empty></Panel>}
       {q.data && (["two", "three"] as const).map((word, i) => {
         const n = i + 2;
         const simulated = q.data.checked?.[`${n}-for-${n}`] ?? 0;
@@ -514,7 +514,7 @@ function ThreeTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
         <button className="btn primary" onClick={() => setRun((n) => n + 1)} disabled={q.isFetching}>{q.isFetching ? "Searching…" : "Search"}</button>
       </div>
       <p className="small muted">
-        You send a player to one team, that team sends one on to a third, and the third sends one back to you, so each team gives one player and gets one. This finds deals a two-team trade can't, like when the team with the player you want doesn't want anyone of yours. Screens every rotation by rest-of-season value, fully simulates the most promising for all three teams, and lists those where both other teams gain, on Courtside's projections and on the season averages they see, and each team gets back a player nearly as good as the one it sends; ranked by your gain.
+        Each team sends one player and receives a comparable player from a different team. The finder ranks rotations by how much they help the team that benefits least.
       </p>
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && <LoadingBlock rows={6} />}
@@ -629,7 +629,7 @@ function Targeter({ onLoad }: { onLoad: (d: Draft) => void }) {
       <RosterPicker title="Players you want" label="Their team" teamId={from} picked={targets} onToggle={toggle} others={[team]}
         onTeam={(id) => { setFrom(id); setTargets([]); }} />
       <p className="small muted">
-        Tries every package of your players for them, fully simulates the most promising for both teams, and lists the offers the other team gains from, on Courtside's projections and on the season averages its manager sees, best for you first. An offer also has to include a player nearly as good as the best one you ask for. Offering more players than you get opens roster spots, filled from free agents.
+        Looks for comparable packages and checks how they fit both lineups. Offers that meet the other team's threshold are ranked by your projected lineup gain.
       </p>
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && !q.data && <LoadingBlock rows={6} />}
@@ -654,8 +654,8 @@ function OfferResults({ data, team, onLoad }: { data: TradeOffers; team: number;
     return (
       <div className="stack">
         <Panel>
-          <Empty title={`No offer ${data.partner_name} should accept for ${want}`}>
-            {data.closest.length ? "These came closest, but the other team would turn each down: it loses on Courtside's projections or on season averages, or gives up its best player in the deal for less. Try offering more players, or target someone else." : "Try offering more players, or target someone else."}
+          <Empty title={`No fair offer found for ${want}`}>
+            {data.closest.length ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team." : "Try a different package size or target."}
           </Empty>
         </Panel>
         {data.closest.length > 0 && <OfferTable title="Closest offers" offers={data.closest} show="give" onAnalyze={analyze} />}
@@ -663,13 +663,12 @@ function OfferResults({ data, team, onLoad }: { data: TradeOffers; team: number;
       </div>
     );
   }
-  // Offers are listed by the other team's acceptance alone, so even the best can cost you: say so.
   const costsYou = best.my_delta_ros < 0;
   return (
     <div className="stack">
       <Notice level={costsYou ? "warn" : "info"}>
         <strong>Best offer for {want}:</strong> {andList(best.give_names)}. Your team: {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {data.partner_name}: {signedPct(best.partner_delta_pct)}.
-        {costsYou && <> Even the best offer {data.partner_name} should accept costs your team points, so your lineup projects to score more if you keep what you have. Usually that's fit: positions you're already deep at, games on the same nights as your starters, or a roster spot you'd have to give up. <strong>Analyze</strong> an offer to see where the points go.</>}
+        {costsYou && <> Your current lineup projects to score more. Use <strong>Analyze</strong> to see how the trade changes it.</>}
       </Notice>
       {[1, 2, 3].map((n) => {
         const group = data.offers.filter((o) => o.give.length === n);
@@ -789,7 +788,7 @@ function Shopper({ onLoad }: { onLoad: (d: Draft) => void }) {
       <RosterPicker title="Players they want" label="Your team" teamId={team} picked={players} onToggle={toggle} others={[partner]}
         onTeam={(id) => { setTeam(id); setPlayers([]); if (id === partner) setPartner(null); }} />
       <p className="small muted">
-        For when another manager wants your player but won't make an offer. Tries every package of their players for yours, fully simulates the most promising for both teams, and lists the packages that are fair to both teams (each gains, on Courtside's projections and on the season averages its manager sees, and neither gives up the best player in the deal for less), the most you can ask for first. Asking for more players than you give means dropping your weakest, while the other team fills the open spot from free agents.
+        Finds comparable returns for the players you're shopping. Packages that meet both teams' lineup thresholds are ranked by your projected gain.
       </p>
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && !q.data && <LoadingBlock rows={6} />}
@@ -820,8 +819,8 @@ function AskResults({ data, team, onLoad }: { data: TradeAsks; team: number; onL
         <Panel>
           <Empty title={`No fair return for ${shopping}${data.partner_name ? ` from ${data.partner_name}` : ""}`}>
             {data.closest.length
-              ? "These came closest, but the other team would turn each down: it loses on Courtside's projections or on season averages, or gives up its best player in the deal for less. Try asking for fewer players, or another team."
-              : "Everything they'd accept costs you, on Courtside's projections or on season averages. Try asking for more players, or another team."}
+              ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team."
+              : "Try a different package size or trade partner."}
           </Empty>
         </Panel>
         {data.closest.length > 0 && <OfferTable title="Closest asks" offers={data.closest} show="get" withTeam={everyTeam} onAnalyze={analyze} />}
@@ -832,7 +831,7 @@ function AskResults({ data, team, onLoad }: { data: TradeAsks; team: number; onL
   return (
     <div className="stack">
       <Notice>
-        <strong>Most you can ask for {shopping}:</strong> {andList(best.get_names)}{everyTeam ? ` from ${best.partner_name}` : ""}. Your team: {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {best.partner_name}: {signedPct(best.partner_delta_pct)}.
+        <strong>Best projected return for {shopping}:</strong> {andList(best.get_names)}{everyTeam ? ` from ${best.partner_name}` : ""}. Your team: {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {best.partner_name}: {signedPct(best.partner_delta_pct)}.
       </Notice>
       {[1, 2, 3].map((n) => {
         const group = data.offers.filter((o) => o.get.length === n);

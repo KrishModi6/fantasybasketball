@@ -29,6 +29,8 @@ from fbb.strength import MatchupModel, TeamStrength, league_strength, round_robi
 from fbb.trades import (
     TradeEvaluator,
     TradeSide,
+    _PackageValue,
+    _PackageValues,
     _balanced_reason,
     _fairness,
     _verdict,
@@ -36,7 +38,6 @@ from fbb.trades import (
     find_trades,
     holds_up,
     pickup_pool,
-    stars_ok,
     worst_pct,
 )
 from fbb.valuation import player_values
@@ -1225,18 +1226,21 @@ def _position_swap_league():
     return snap, AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
 
 
-def _fair_to_both(r: dict, fp: dict) -> bool:
-    sends = {2: {p: r["partner_id"] for p in r["give"]}, r["partner_id"]: {p: 2 for p in r["get"]}}
+def _fair_to_both(r: dict, market: _PackageValues) -> bool:
+    give, get = (market.package(tuple(r[k])) for k in ("give", "get"))
     return (r["my_delta_ros"] > 0 and r["my_seen_pct"] >= -0.004 and r["partner_delta_pct"] >= 0
-            and r["partner_seen_pct"] >= 0 and stars_ok(fp, sends))
+            and r["partner_seen_pct"] >= 0 and give is not None and get is not None and give.matches(get))
 
 
 def test_trade_finder_suggests_trades_fair_to_both_teams():
     _, ctx = _position_swap_league()
     ev = TradeEvaluator(ctx)
     rows = find_trades(ctx, 2, ev, candidates=40)
-    assert rows and all(_fair_to_both(r, ev.seen_fp) for r in rows)
+    market = _PackageValues(ev)
+    assert rows and all(_fair_to_both(r, market) for r in rows)
     assert any(r["partner_id"] == 3 for r in rows)  # the center-for-guard swaps are found
+    weakest = [min(r["my_delta_pct"], r["my_seen_pct"], r["partner_delta_pct"], r["partner_seen_pct"]) for r in rows]
+    assert weakest == sorted(weakest, reverse=True)
 
 
 def test_a_player_projected_far_above_his_season_isnt_sold_at_his_projection():
@@ -1270,11 +1274,36 @@ def test_seen_fp_blends_a_small_sample_with_the_projection():
 
 
 def test_the_best_player_in_a_deal_has_to_come_back_with_one_nearly_as_good():
-    fp = {"star": 46.0, "a": 39.0, "b": 35.0, "near": 42.0}
-    assert not stars_ok(fp, {1: {"star": 2}, 2: {"a": 1, "b": 1}})  # 46 for 39 + 35: team 1 says no
-    assert stars_ok(fp, {1: {"star": 2}, 2: {"near": 1, "b": 1}})  # 42 is within 10% of 46
-    assert stars_ok(fp, {1: {"star": 2}, 2: {"a": 1, "b": 1}}, teams=[2])  # team 2 gets the best player
-    assert stars_ok(None, {1: {"star": 2}, 2: {"a": 1}})  # a category league has no FP/G to compare
+    star = _PackageValue(60, 60, 46)
+    assert not star.matches(_PackageValue(60, 60, 39))
+    assert star.matches(_PackageValue(60, 60, 42))
+    # Even with comparable headliners, the whole package must hold up on both estimates.
+    assert not star.matches(_PackageValue(40, 60, 42))
+    assert not star.matches(_PackageValue(60, 40, 42))
+
+
+def test_finders_do_not_offer_filler_for_a_healthy_star():
+    from fbb.trades import find_asks, find_offers
+
+    snap = make_snapshot()
+    lead, filler = (e.player_id for e in snap.team(1).roster[:2])
+    target = snap.team(2).roster[0].player_id
+    snap.team(1).roster = snap.team(1).roster[:2]
+    snap.team(2).roster = snap.team(2).roster[:1]
+    projs = ProjectionEngine(snap, model=None).project_all()
+    for p in snap.free_agents():
+        projs[p.id] = replace(projs[p.id], fp_pg=24, season_fp_pg=24, games_played=60)
+    for pid, fp, games_out in ((lead, 46, 24), (filler, 24, 0), (target, 50, 0)):
+        projs[pid] = replace(projs[pid], fp_pg=fp, season_fp_pg=fp, games_played=60,
+                             games_out=games_out, availability=1.0)
+    ctx = AnalysisContext(snap, projs)
+    ev = TradeEvaluator(ctx)
+    market = _PackageValues(ev)
+    assert market.package((lead, filler)) is None
+    assert not market.package((lead,)).matches(market.package((target,)))
+    assert find_trades(ctx, 1, ev, partners=[2]) == []
+    for result in (find_offers(ctx, 1, [target], ev), find_asks(ctx, 2, [target], 1, ev)):
+        assert result["offers"] == result["closest"] == []
 
 
 def test_holds_up_needs_the_partner_to_gain_on_both_sets_of_numbers():
@@ -1496,63 +1525,88 @@ def test_trade_finder_searches_only_the_sizes_asked_for():
     assert rows and all(len(r["give"]) == len(r["get"]) == 3 for r in rows)
 
 
-def test_offer_finder_prices_the_players_you_pick(snapshot):
+def test_offer_finder_prices_the_players_you_pick():
     from collections import Counter
 
     from fbb.trades import find_offers
 
-    ctx = AnalysisContext(snapshot, ProjectionEngine(snapshot, model=None).project_all())
+    _, ctx = _position_swap_league()
     ev = TradeEvaluator(ctx)
     target = ctx.team_roster(3)[0]
     checked: Counter = Counter()
-    r = find_offers(ctx, 1, [target], ev, checked=checked)
+    r = find_offers(ctx, 2, [target], ev, checked=checked)
     assert r["partner_id"] == 3 and r["get"] == [target]
     assert set(checked) <= {"1-for-1", "2-for-1", "3-for-1"}
-    assert r["offers"] or r["closest"]
+    assert r["offers"]
     gains = [o["my_delta_ros"] for o in r["offers"]]
     assert gains == sorted(gains, reverse=True)  # best for you first
-    mine = set(ctx.team_roster(1))
-    takes = lambda o: (worst_pct({"delta_pct": o["partner_delta_pct"], "seen_delta_pct": o["partner_seen_pct"]}) >= 0  # noqa: E731
-                       and stars_ok(ev.seen_fp, {1: {p: 3 for p in o["give"]}, 3: {p: 1 for p in o["get"]}}, [3]))
-    assert all(set(o["give"]) <= mine and takes(o) for o in r["offers"])
-    assert not any(takes(o) for o in r["closest"])  # the other team turns each of these down
+    mine = set(ctx.team_roster(2))
+    assert all(set(o["give"]) <= mine and min(o["partner_delta_pct"], o["partner_seen_pct"]) >= 0
+               for o in r["offers"])
+    assert not r["closest"]
 
     checked.clear()
-    one = find_offers(ctx, 1, [target], ev, frozenset({1}), checked=checked)
+    one = find_offers(ctx, 2, [target], ev, frozenset({1}), checked=checked)
     assert set(checked) == {"1-for-1"} and all(len(o["give"]) == 1 for o in one["offers"])
-    two = find_offers(ctx, 1, ctx.team_roster(3)[:2], ev, frozenset({2}))
+    two = find_offers(ctx, 2, ctx.team_roster(3)[:2], ev, frozenset({2}))
     assert all(len(o["give"]) == 2 for o in two["offers"] + two["closest"])
 
 
-def test_ask_finder_prices_what_you_shop(snapshot):
+def test_ask_finder_prices_what_you_shop():
     from collections import Counter
 
     from fbb.trades import find_asks
 
-    ctx = AnalysisContext(snapshot, ProjectionEngine(snapshot, model=None).project_all())
+    _, ctx = _position_swap_league()
     ev = TradeEvaluator(ctx)
-    shop = ctx.team_roster(1)[0]
+    shop = ctx.team_roster(2)[0]
     checked: Counter = Counter()
-    r = find_asks(ctx, 1, [shop], 3, ev, checked=checked)
+    r = find_asks(ctx, 2, [shop], 3, ev, checked=checked)
     assert r["partner_id"] == 3 and r["give"] == [shop]
     assert set(checked) <= {"1-for-1", "1-for-2", "1-for-3"}
-    assert r["offers"] or r["closest"]
+    assert r["offers"]
     gains = [o["my_delta_ros"] for o in r["offers"]]
     assert gains == sorted(gains, reverse=True)  # the most you can ask for first
     theirs = set(ctx.team_roster(3))
-    sends = lambda o: {1: {p: 3 for p in o["give"]}, 3: {p: 1 for p in o["get"]}}  # noqa: E731
     assert all(o["give"] == [shop] and set(o["get"]) <= theirs and o["partner_delta_pct"] >= 0
                and o["partner_seen_pct"] >= 0 and o["my_delta_pct"] >= 0 and o["my_seen_pct"] >= -0.004
-               and stars_ok(ev.seen_fp, sends(o)) for o in r["offers"])  # fair to both teams
-    assert all(min(o["partner_delta_pct"], o["partner_seen_pct"]) < 0 or not stars_ok(ev.seen_fp, sends(o), [3])
-               for o in r["closest"])
+               for o in r["offers"])
+    assert not r["closest"]
 
-    one = find_asks(ctx, 1, [shop], 3, ev, frozenset({1}))
+    one = find_asks(ctx, 2, [shop], 3, ev, frozenset({1}))
     assert all(len(o["get"]) == 1 for o in one["offers"] + one["closest"])
-    every = find_asks(ctx, 1, [shop], None, ev)
+    every = find_asks(ctx, 2, [shop], None, ev)
     assert every["partner_id"] is None
-    assert all(o["partner_id"] != 1 for o in every["offers"])
+    assert all(o["partner_id"] != 2 for o in every["offers"])
     assert max(Counter(o["partner_id"] for o in every["offers"]).values(), default=0) <= 3  # spread across teams
+
+
+@pytest.mark.parametrize(("my_pct", "partner_pct", "close"), [
+    (0.005, -0.002, True),
+    (0.005, -0.02, False),
+    (-0.02, -0.002, False),
+    (-0.02, 0.005, False),
+])
+def test_closest_targeted_offers_require_a_small_partner_loss_and_reasonable_cost(
+        monkeypatch, my_pct, partner_pct, close):
+    from fbb.trades import find_offers
+
+    _, ctx = _position_swap_league()
+    ev = TradeEvaluator(ctx)
+    evaluate = ev.evaluate
+
+    def with_lineup_impact(*args, **kwargs):
+        result = evaluate(*args, **kwargs)
+        mine, partner = result["sides"]
+        mine["delta_pct"] = my_pct
+        partner["seen_delta_pct"] = partner_pct  # the partner gains on projections in this fixture
+        return result
+
+    monkeypatch.setattr(ev, "evaluate", with_lineup_impact)
+    target = ctx.team_roster(3)[0]
+    result = find_offers(ctx, 2, [target], ev, frozenset({1}))
+    assert result["offers"] == []
+    assert bool(result["closest"]) is close
 
 
 def test_ask_finder_rejects_bad_picks(snapshot):
@@ -1582,8 +1636,10 @@ def test_three_team_finder_rotates_one_player_each(snapshot):
     checked: Counter = Counter()
     rows = find_three_team_trades(ctx, 1, ev, candidates=40, checked=checked)
     assert 0 < checked["3-team"] <= 40
-    gains = [r["my_delta_ros"] for r in rows]
-    assert gains == sorted(gains, reverse=True) and all(g > 0 for g in gains)
+    assert all(r["my_delta_ros"] > 0 for r in rows)
+    weakest = [min(r["my_delta_pct"], r["my_seen_pct"], *(min(p["delta_pct"], p["seen_pct"]) for p in r["partners"]))
+               for r in rows]
+    assert weakest == sorted(weakest, reverse=True)
     for r in rows:
         me, p, q = r["teams"]
         assert me == 1 and len({me, p, q}) == 3
