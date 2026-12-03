@@ -1249,10 +1249,11 @@ def test_a_player_projected_far_above_his_season_isnt_sold_at_his_projection():
     averaging (a rookie expected to climb, a 1-game sample) went out at his projection. The other manager sees
     his season average, so a trade like that is one they turn down."""
     _, ctx = _position_swap_league()
-    row = next(r for r in find_trades(ctx, 2, candidates=40, sizes=frozenset({(1, 1)})))
-    (out,), (back,), pt = row["give"], row["get"], row["partner_id"]
+    out, back, pt = ctx.team_roster(2)[5], ctx.team_roster(3)[6], 3
+    rows = find_trades(ctx, 2, candidates=40, sizes=frozenset({(1, 1)}))
+    assert any(r["give"] == [out] and r["get"] == [back] for r in rows)
 
-    snap, ctx = _position_swap_league()
+    _, ctx = _position_swap_league()
     pr = ctx.proj[out]
     ctx.proj[out] = replace(pr, games_played=15, season_fp_pg=0.4 * pr.fp_pg)  # averaging 40% of his projection
     ev = TradeEvaluator(ctx)
