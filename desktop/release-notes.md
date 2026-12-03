@@ -1,6 +1,13 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 0.6.11
+## What's new in 7.0.0
+
+- **Analyze the package and the lineup.** Trades now shows how comparable the players are and why a package falls outside the finder's limits. Lineup projections, season averages and playoff effects are shown alongside that check.
+- **Trade searches keep your selections straight.** Find trades waits for you to submit changed filters. Target and Shop retire old results when you edit the search and explain why a search came up empty.
+- **The assistant uses the exact trade or search you opened.** It starts with Courtside's computed results, including the teams and package sizes selected in Trades. The completed-trade review uses actual league trades and votes. Failed questions can be retried from the conversation.
+- **Completed trades stay completed on the board.** The board keeps their last evaluation and opens only active proposals for a new analysis.
+
+## In 0.6.11
 
 - **More realistic trade packages.** The finder compares what each player offers above waivers on projections and season averages before testing lineup fit. It accounts for injury availability and gives extra weight to top players, so waiver-level throw-ins and a busier schedule can't make up for a big talent gap.
 - **Better candidates for both teams.** Two-team suggestions and three-team rotations prioritize deals where every team has a stronger reason to trade.

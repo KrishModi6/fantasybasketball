@@ -13,7 +13,7 @@ export const GLOSSARY_SECTIONS: { title: string; keys: TermKey[] }[] = [
   { title: "Your team", keys: ["pts_wk_team", "pts_wk_player", "vs_avg", "starts_wk", "confidence", "move_wk", "this_week", "move_ros", "ros_cost", "week_sd"] },
   { title: "Rankings and the season", keys: ["power", "proj_record", "playoffs", "title", "share", "starts_ros", "player_games_wk", "empty_slots", "bench_games", "pts_lost", "stat_diff"] },
   { title: "Matchups", keys: ["win_prob", "range80", "margin", "player_games", "tie", "sim_games", "sim_starts", "sim_pts", "swing"] },
-  { title: "Trades", keys: ["verdict", "fit", "change_wk", "vs_roster", "trade_ros", "playoff_weeks", "raw_value", "odds_change", "you_wk", "you_ros", "partner_pct", "accept"] },
+  { title: "Trades", keys: ["verdict", "fit", "change_wk", "vs_roster", "trade_ros", "playoff_weeks", "raw_value", "odds_change", "you_wk", "you_ros", "partner_pct"] },
 ];
 
 export const GLOSSARY = {
@@ -83,7 +83,7 @@ export const GLOSSARY = {
   swing: { term: "Swing", def: "How much he can decide the matchup: how much more often the team wins when he has a big week (his best quarter of outcomes) than a quiet one (his worst quarter)." },
 
   verdict: { term: "Verdict", def: "Advantageous if the trade raises that team's rest-of-season points by 1% or more, disadvantageous if it lowers them by 1% or more, neutral in between." },
-  fit: { term: "Fit", def: "How fair the trade is: balanced if no team gains or loses 1% or more, win-win if every team gains, lose-lose if every team loses, otherwise who it favors." },
+  fit: { term: "Lineup fit", def: "How the trade changes projected lineup production. Balanced means every team moves by less than 1%. Win-win means every team gains and at least one gains 1% or more." },
   change_wk: { term: "Change per week", def: "How many points per week the team's lineup gains or loses with the trade, compared with what it could do on waivers instead: a player who projects below a free agent counts as that free agent." },
   vs_roster: { term: "Against today's roster", def: "The change per week compared with the roster as it is, without swapping anyone for a free agent first. The two sides of a trade still don't cancel out: each team scores only with its own daily lineup, so the same player is worth more to a team that would start him." },
   trade_ros: { term: "Rest of season", def: "The total change in the team's points for the rest of the season, and that as a % of everything it would have scored." },
@@ -93,7 +93,6 @@ export const GLOSSARY = {
   you_wk: { term: "You/wk", def: "Points per week the trade adds to (or costs) your lineup." },
   you_ros: { term: "You ROS", def: "The change in your rest-of-season points, as a %." },
   partner_pct: { term: "Partner", def: "The change in the other team's rest-of-season points, as a %, on Courtside's projections. Underneath (avg): the same on the season averages its manager sees on ESPN. The trade finders only list trades where both are zero or better." },
-  accept: { term: "Chance they see it as a gain", def: "A rough chance the other manager says yes: higher when the trade helps them more, on whichever of Courtside's projections and the season averages they see is worse for them." },
 } satisfies Record<string, GlossaryEntry>;
 
 export type TermKey = keyof typeof GLOSSARY;

@@ -57,6 +57,7 @@ def numbers(ev: dict | None) -> dict | None:
     fairness = ev.get("fairness", {})
     return {"sides": [{k: s.get(k) for k in SIDE_NUMBERS} for s in ev.get("sides", [])],
             "fairness": {"label": fairness.get("label", ""), "reason": fairness.get("reason", "")},
+            "package_check": ev.get("package_check"),
             "summary": ev.get("summary", ""), "completed": bool(ev.get("completed")),
             "adjusted": bool(ev.get("adjusted"))}
 
