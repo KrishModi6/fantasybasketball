@@ -1,30 +1,39 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLeagueCtx } from "../components/Layout";
 import { Markdown } from "../components/Markdown";
 import { Empty, ErrorBox, LoadingBlock, Notice, PageHead, Panel, Tag } from "../components/ui";
 import { TOOL_LABELS } from "../lib/ai";
-import { api, isLocalApp } from "../lib/api";
+import { api, ApiError, isLocalApp } from "../lib/api";
 import { useAiStatus } from "../lib/queries";
 import { useToast } from "../lib/toast";
-import type { AiAnswer, AiStatus } from "../lib/types";
+import type { AiAnswer, AiStatus, AssistantTradeContext } from "../lib/types";
 
 const PRESETS = [
   { key: "waivers", title: "Waiver pickups", desc: "Best adds for the rest of the season and streams for this week, with who to drop." },
   { key: "matchup", title: "Matchup game plan", desc: "Your win probability, the players who swing it, and moves that raise your odds." },
-  { key: "trade_review", title: "Trade analyzer", desc: "Who won each trade in the league by the numbers, how the league voted, and how you should vote." },
+  { key: "trade_review", title: "Review completed trades", desc: "Lineup impact, league votes and admin rulings from completed trades." },
   { key: "trades", title: "Trade ideas", desc: "Deals that help you and that the other manager could accept, with a pitch to send." },
   { key: "injuries", title: "Injury check", desc: "Who's hurt, what it costs you per week, and who on waivers covers it." },
   { key: "outlook", title: "Season outlook", desc: "Playoff and title odds, strengths and weaknesses, and the single best move." },
   { key: "recap", title: "Power rankings blurbs", desc: "A line of friendly trash talk for every team, built on the rankings." },
 ];
 
+interface Question {
+  prompt?: string;
+  preset?: string;
+  trade_context?: AssistantTradeContext;
+}
+
 interface Turn {
   id: number;
   prompt: string;
   answer?: string;
   error?: string;
+  errorStatus?: number;
+  request?: Question;
+  followUp?: boolean;
   tools?: AiAnswer["tools_used"];
   seconds?: number;
   responseId?: string;
@@ -113,32 +122,43 @@ function Elapsed() {
 }
 
 export default function AssistantPage() {
+  const { league } = useLeagueCtx();
+  return <AssistantConversation key={league.id} />;
+}
+
+function AssistantConversation() {
   const { league, myTeamId, teamName } = useLeagueCtx();
   const status = useAiStatus();
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const [turns, setTurns] = useState<Turn[]>(() => loadTurns(league.id));
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [quota, setQuota] = useState<AiAnswer["quota"]>(null);
   const lastRef = useRef<HTMLElement>(null);
-  const autoAsked = useRef(false);
+  const autoAsked = useRef<string | null>(null);
+  const inFlight = useRef(false);
+  const nextId = useRef(Date.now());
 
   useEffect(() => {
     saveTurns(league.id, turns);
   }, [league.id, turns]);
   useEffect(() => {
     // Braces matter: newer browsers return a Promise from scrollIntoView, which React would take as a cleanup.
-    lastRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    lastRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [turns.length, busy]);
 
   const enabled = status.data?.enabled ?? false;
   const previous = [...turns].reverse().find((t) => t.responseId)?.responseId;
 
-  const ask = useCallback(async (q: { prompt?: string; preset?: string }, followUp: boolean) => {
-    const label = q.preset ? PRESETS.find((p) => p.key === q.preset)?.title ?? q.preset : q.prompt!;
-    const id = Date.now();
+  const ask = useCallback(async (q: Question, followUp: boolean, retryId?: number) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const label = q.preset ? PRESETS.find((p) => p.key === q.preset)?.title ?? q.preset : q.prompt ?? "";
+    const id = ++nextId.current;
+    const pending = { id, prompt: label, request: q, followUp };
     setBusy(true);
-    setTurns((ts) => [...ts, { id, prompt: label }]);
+    setTurns((ts) => [...ts.filter((t) => t.id !== retryId), pending]);
     try {
       const r = await api<AiAnswer>(`/api/leagues/${league.id}/ai/ask`, {
         body: { ...q, previous_response_id: followUp ? previous ?? null : null },
@@ -146,8 +166,11 @@ export default function AssistantPage() {
       setTurns((ts) => ts.map((t) => (t.id === id ? { ...t, answer: r.answer, tools: r.tools_used, seconds: r.seconds, responseId: r.response_id } : t)));
       if (r.quota) setQuota(r.quota);
     } catch (e) {
-      setTurns((ts) => ts.map((t) => (t.id === id ? { ...t, error: e instanceof Error ? e.message : String(e) } : t)));
+      setTurns((ts) => ts.map((t) => (t.id === id ? {
+        ...t, error: e instanceof Error ? e.message : String(e), errorStatus: e instanceof ApiError ? e.status : undefined,
+      } : t)));
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   }, [league.id, previous]);
@@ -156,14 +179,15 @@ export default function AssistantPage() {
   useEffect(() => {
     const prompt = params.get("ask")?.slice(0, 2000);
     const preset = params.get("preset") ?? undefined;
-    if (autoAsked.current || !enabled || (!prompt && !preset)) return;
-    autoAsked.current = true;
+    if (autoAsked.current === location.key || !enabled || busy || (!prompt && !preset)) return;
+    autoAsked.current = location.key;
     const next = new URLSearchParams(params);
     next.delete("ask");
     next.delete("preset");
-    setParams(next, { replace: true });
-    void ask(prompt ? { prompt } : { preset }, false);
-  }, [params, enabled, ask, setParams]);
+    const tradeContext = (location.state as { tradeContext?: AssistantTradeContext } | null)?.tradeContext;
+    setParams(next, { replace: true, state: null });
+    void ask(prompt ? { prompt, trade_context: tradeContext } : { preset }, false);
+  }, [params, enabled, busy, ask, setParams, location.key, location.state]);
 
   const submit = () => {
     const prompt = draft.trim();
@@ -190,9 +214,13 @@ export default function AssistantPage() {
   return (
     <div className="stack">
       <PageHead title="Assistant"
-        desc="Ask about your team in plain English. The assistant runs Courtside's projections, simulations and trade evaluator, then explains the results. Every number it gives comes from those tools."
+        desc="Ask about your league or get an explanation of Courtside's projections, simulations and trade results."
         actions={turns.length > 0 && <button className="btn" onClick={reset} disabled={busy}>New conversation</button>} />
       {status.data && !enabled && <Notice level="warn">{offMessage}</Notice>}
+      {status.error && <div className="stack">
+        <ErrorBox error={status.error} />
+        <div><button className="btn" onClick={() => void status.refetch()} disabled={status.isFetching}>Check assistant status again</button></div>
+      </div>}
       {enabled && myTeamId == null && (
         <Notice level="warn">
           You haven't claimed a team in this league, so answers can't be about your roster. <Link to={`/l/${league.id}/team`}>Pick your team</Link> once and Courtside remembers it.
@@ -213,6 +241,12 @@ Pick a quick question or type your own, like "Who should I stream on Thursday?" 
                 <div className="turn-q"><span className="who">You</span><span>{t.prompt}</span></div>
                 {t.answer && <Markdown text={t.answer} />}
                 {t.error && <Notice level="error">{t.error}</Notice>}
+                {t.error && t.request && (
+                  <div><button className="btn" disabled={!enabled || busy}
+                    onClick={() => void ask(t.request!, t.errorStatus !== 409 && !!t.followUp, t.id)}>
+                    {t.errorStatus === 409 ? "Ask as a new question" : "Retry question"}
+                  </button></div>
+                )}
                 {t.error && status.data?.mode === "proxy" && (
                   <p className="small muted">You can also add your own OpenAI key (Your OpenAI key panel) to skip the shared service.</p>
                 )}

@@ -834,6 +834,9 @@ input[type="checkbox"] {
   overflow-x: auto;
   scrollbar-width: none;
 }
+.trade-workspace .subtabs {
+  flex-wrap: wrap;
+}
 .subtabs button {
   flex: none;
   border: 1px solid var(--border);

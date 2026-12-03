@@ -66,4 +66,14 @@ describe("TradeResult", () => {
     expect(screen.getByText(/The summary\./)).toHaveTextContent(
       /On the season averages each manager sees on ESPN: Team 1 \+16\.5 per week \(\+1\.2%\), Team 2 [−-]23\.0 per week \([−-]1\.7%\)/);
   });
+
+  it("surfaces a player-value gap even when lineup fit is balanced", () => {
+    const ev = trade({ label: "balanced", partner_accept_likelihood: 0.5, reason: "" }, "neutral");
+    ev.package_check = { comparable: false, concerns: ["The best players are more than 10% apart."] };
+    render(<TradeResult ev={ev} />);
+    expect(screen.getByText(/Lineup fit is/)).toHaveTextContent("balanced");
+    expect(screen.getByText(/fall outside the finder's value limits/)).toBeInTheDocument();
+    expect(screen.getByText(/The best players are more than 10% apart/)).toBeInTheDocument();
+    expect(screen.queryByText(/sees it as a gain/)).not.toBeInTheDocument();
+  });
 });

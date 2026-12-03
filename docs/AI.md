@@ -22,7 +22,7 @@ The agent runs the same code as the rest of the app (`server/app/services/ai_too
 | `simulate_matchup` | The Monte Carlo matchup simulator (6,000 runs), with players benched if asked |
 | `league_news` | Recent headlines and injury changes (context only, never a reason to override the numbers) |
 
-Quick questions on the page (waivers, matchup plan, trade ideas, injury check, season outlook, power-rankings blurbs) are fixed prompts. The player drawer, the trade analyzer and the matchup page each have an **Ask AI** button that opens the assistant with a question about what's on screen. Follow-ups continue the conversation through `previous_response_id`.
+Quick questions on the page include trade ideas and completed-trade review. Asking from **Analyze**, **Target a player** or **Shop a player** runs the same engine with the submitted teams, players and package sizes and sends those results to the assistant. Completed-trade review uses the league's actual transactions, votes and rulings. Follow-ups continue the conversation through `previous_response_id`. An expired conversation can be retried as a new question.
 
 Only the question and the tool results the model asks for are sent to OpenAI. ESPN cookies, accounts and the rest of the database never leave the server.
 

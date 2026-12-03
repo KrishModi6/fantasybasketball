@@ -321,4 +321,21 @@ describe("what everyone else sees", () => {
     expect(screen.getAllByText("+8.4")).toHaveLength(2);
     expect(screen.getAllByText("−6.2")).toHaveLength(2);
   });
+
+  it("only lets you analyze an open board trade", async () => {
+    const evaluation = { sides: [{ delta_per_week: 0 }, { delta_per_week: 0 }], players: [] };
+    const post = {
+      id: 1, author: "Sam", author_id: "u2", teams: [1, 2], moves: [], note: "",
+      created_at: new Date().toISOString(),
+    };
+    api.mockImplementation(async (path: string) => path.endsWith("/board") ? [
+      { ...post, evaluation: { ...evaluation, status: "open" } },
+      { ...post, id: 2, evaluation: { ...evaluation, status: "done" } },
+      { ...post, id: 3, evaluation: { ...evaluation, status: "stale" } },
+    ] : []);
+    show(<Board onLoad={vi.fn()} />);
+    expect(await screen.findByText("Happened")).toBeInTheDocument();
+    expect(screen.getByText("No longer possible")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Analyze" })).toHaveLength(1);
+  });
 });

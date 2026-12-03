@@ -9,7 +9,7 @@ os.environ.setdefault("FBB_SECRET_KEY", "test-secret-key-not-for-production-use-
 
 import pytest  # noqa: E402
 
-from app.services.ai import AIError, ModelTurn, run_assistant, throttle  # noqa: E402
+from app.services.ai import AIError, ModelTurn, ResponsesClient, _tool_json, run_assistant, throttle  # noqa: E402
 from app.services.ai_tools import ToolBox, ToolError  # noqa: E402
 from app.services.analysis import LeagueAnalysis  # noqa: E402
 from factories import make_snapshot  # noqa: E402
@@ -115,6 +115,59 @@ def test_agent_runs_tools_then_answers(analysis):
     sent = {o["call_id"]: json.loads(o["output"]) for o in follow_up["input"]}
     assert "add_drop_rest_of_season" in sent["c1"] and "error" in sent["c2"]
     assert "Team 1" in fake.requests[0]["instructions"]  # the user's team is in the context
+
+
+@pytest.mark.parametrize(("context", "tool_name", "key", "expected"), [
+    ({"kind": "analysis", "trade": {"team_a": 2, "team_b": 3, "a_gives": ["9"], "b_gives": ["17"]}},
+     "evaluate_trade", "sides", None),
+    ({"kind": "target", "team_id": 2, "partner_id": 3, "players": ["17"], "counts": [2]},
+     "trade_offers", "offered_package_sizes", [2]),
+    ({"kind": "shop", "team_id": 2, "partner_id": 3, "players": ["9"], "counts": [1, 3]},
+     "what_to_ask_for", "requested_package_sizes", [1, 3]),
+])
+def test_trade_links_run_the_exact_selection_before_calling_the_model(analysis, context, tool_name, key, expected):
+    from app.routers.ai import AskIn, _trade_tool
+
+    body = AskIn(prompt="Explain the trade results.", trade_context=context)
+    fake = FakeClient([ModelTurn("r1", "Here are Courtside's results.")])
+    out = run_assistant(analysis, user_id="user", my_team_id=1, api_key="test", prompt=body.prompt,
+                        client=fake, trade_tool=_trade_tool(body, analysis))
+    request = fake.requests[0]
+    assert request["tools"] == []
+    assert out["tools_used"][0]["name"] == tool_name
+    payload = json.loads(request["input"][1]["content"].split("\n", 1)[1])
+    if expected is None:
+        assert [side["team"] for side in payload[key]] == ["Team 2", "Team 3"]
+        assert "package_check" in payload
+    else:
+        assert payload[key] == expected
+        assert payload["team"] == "Team 2"
+        if tool_name == "trade_offers":
+            assert "Team 2 would receive Player 17 from Team 3" in payload["direction"]
+        else:
+            assert "Team 2 would send Player 9 to Team 3" in payload["direction"]
+
+
+def test_long_tool_result_keeps_whole_rows_and_valid_json():
+    result = {"trades": [{"trade": "x" * 100, "round": i} for i in range(12)], "note": "Recent trades"}
+    payload = json.loads(_tool_json(result, 400))
+    assert payload["truncated"] is True and payload["trades"]
+    assert payload["trades"] == result["trades"][:len(payload["trades"])]
+
+
+def test_expired_assistant_conversation_has_a_recoverable_error():
+    import httpx
+
+    client = ResponsesClient("device", api_key="sk-test")
+    client.http.close()
+    client.http = httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(400, json={"error": {"message": "Invalid previous_response_id"}})))
+    try:
+        with pytest.raises(AIError, match="conversation expired") as exc:
+            client.create(input="Follow-up", instructions="x", tools=[], previous_response_id="resp_old")
+        assert exc.value.status == 409
+    finally:
+        client.close()
 
 
 def test_assistant_rate_limit(analysis):

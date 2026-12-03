@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("FBB_SECRET_KEY", "test-secret-key-not-for-production-use-0123456789")
 
@@ -70,3 +71,20 @@ def test_trade_status(snapshot):
     _move(gone, a, None)
     status, note = trade_status(gone, sends)
     assert status == "stale" and note == f"{snapshot.players[a].name} is now a free agent."
+
+
+def test_board_keeps_completed_trade_after_a_later_roster_move(snapshot, monkeypatch):
+    a, b = snapshot.team(1).roster[0].player_id, snapshot.team(2).roster[0].player_id
+    post = SimpleNamespace(team_a=1, team_b=2, a_gives=[a], b_gives=[b], evaluation={"status": "open"})
+    db = SimpleNamespace(scalars=lambda _: SimpleNamespace(all=lambda: [post]), commit=lambda: None)
+    league = SimpleNamespace(id="test")
+    analysis = SimpleNamespace(snapshot=snapshot, evaluator=lambda: None)
+    monkeypatch.setattr(board, "get_analysis", lambda *_: analysis)
+    _move(snapshot, a, 2)
+    _move(snapshot, b, 1)
+    board.refresh_board(db, league)
+    assert post.evaluation["status"] == "done"
+
+    _move(snapshot, a, None)
+    board.refresh_board(db, league)
+    assert post.evaluation["status"] == "done"

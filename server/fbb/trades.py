@@ -231,8 +231,9 @@ class TradeEvaluator:
         self._baselines: dict[int, tuple[list[str], list[str], WindowResult]] = {}
         self._windows: OrderedDict[tuple[int, frozenset], WindowResult] = OrderedDict()
         self._base_sim: dict | None = None
-        self._completed: dict[frozenset, dict] = {}  # finished trades, scored once per set of league data
+        self._completed: dict[tuple, dict] = {}  # finished trades, scored once per set of league data
         self._seen: TradeEvaluator | None = None  # the same league on the season numbers (seen()), built once
+        self._market: _PackageValues | None = None
         # Each player's seen FP/G, for the finder; None in a category league.
         self.seen_fp = {pid: seen_fp_pg(pr) for pid, pr in ctx.proj.items()} if ctx.is_points else None
         # One evaluator serves every request for a league, from several threads at once (the trade pages, the
@@ -260,6 +261,12 @@ class TradeEvaluator:
                 roster, fills = baseline_roster(self.ctx, team_id, self.pool)
                 self._baselines[team_id] = (roster, fills, self._window(team_id, roster) if fills else self.base[team_id])
             return self._baselines[team_id]
+
+    def package_values(self) -> _PackageValues:
+        with self._lock:
+            if self._market is None:
+                self._market = _PackageValues(self)
+            return self._market
 
     def _window(self, team_id: int, roster: list[str]) -> WindowResult:
         # Keyed by team too: who can stay in an IR slot depends on whose slot he's in.
@@ -382,6 +389,7 @@ class TradeEvaluator:
             "math": self._math(sides, sends),
             "summary": " ".join(f"{s.team_name}: {s.delta_per_week:+,.1f} pts/week ({s.verdict})." for s in sides),
             "fairness": {**_fairness(sides), "reason": _balanced_reason(sides, ctx.proj, self.values)},
+            "package_check": self.package_values().assess(sides),
             "adjusted": bool(ctx.s.overrides),  # scored with this league's projection overrides in it
         }
 
@@ -393,9 +401,10 @@ class TradeEvaluator:
         cost a team is what the trade gave it. That's a different calculation from the analyzer's, and rosters
         and stats have moved on since the deal, so the result carries "completed" for whoever shows it to say so.
         """
-        key = frozenset((p, to) for out in sends.values() for p, to in out.items())
-        if key in self._completed:
-            return self._completed[key]
+        key = (with_sim, tuple((home, frozenset(out.items())) for home, out in sends.items()))
+        with self._lock:
+            if key in self._completed:
+                return self._completed[key]
         undo: dict[int, dict[str, int]] = {t: {} for t in sends}
         for home, out in sends.items():
             for p, to in out.items():
@@ -415,7 +424,8 @@ class TradeEvaluator:
             "fairness": fairness,
             "completed": True,
         }
-        self._completed[key] = result
+        with self._lock:
+            self._completed[key] = result
         return result
 
     def _player_row(self, pid: str) -> dict:
@@ -493,7 +503,8 @@ def _reversed_side(s: TradeSide) -> TradeSide:
         before_playoff_odds=s.after_playoff_odds, after_playoff_odds=s.before_playoff_odds,
         before_title_odds=s.after_title_odds, after_title_odds=s.before_title_odds, verdict=_verdict(pct),
         # x of the roster before is -x/(1+x) of the roster after
-        seen_delta_pct=None if s.seen_delta_pct is None else -s.seen_delta_pct / (1 + s.seen_delta_pct),
+        seen_delta_pct=None if s.seen_delta_pct is None else (
+            -s.seen_delta_pct / (1 + s.seen_delta_pct) if s.seen_delta_pct > -1 else 0.0),
         seen_delta_per_week=None if s.seen_delta_per_week is None else -s.seen_delta_per_week,
     )
 
@@ -585,13 +596,17 @@ class _PackageValue:
     seen: float
     best_seen: float
 
-    def matches(self, other: _PackageValue) -> bool:
+    def gap(self, other: _PackageValue) -> str | None:
         if min(self.best_seen, other.best_seen) < (1 - STAR_GAP) * max(self.best_seen, other.best_seen):
-            return False
-        for first, second in ((self.projected, other.projected), (self.seen, other.seen)):
+            return f"The best players are more than {STAR_GAP:.0%} apart on blended season FP/G."
+        for first, second, view in ((self.projected, other.projected, "projections"),
+                                    (self.seen, other.seen, "season averages")):
             if min(first, second) <= 0 or min(first, second) < MIN_PACKAGE_SHARE * max(first, second):
-                return False
-        return True
+                return f"The smaller package carries less than {MIN_PACKAGE_SHARE:.0%} of the larger package's value on {view}."
+        return None
+
+    def matches(self, other: _PackageValue) -> bool:
+        return self.gap(other) is None
 
 
 class _PackageValues:
@@ -600,6 +615,8 @@ class _PackageValues:
     def __init__(self, ev: TradeEvaluator):
         ctx = ev.ctx
         seen = ev.seen()
+        self.names = {p: pr.name for p, pr in ctx.proj.items()}
+        self.has_days = bool(ctx.days)
         self.fp = ev.seen_fp
         self.projected = self.above_waivers(ctx)
         self.seen = self.projected if seen is None else self.above_waivers(seen.ctx)
@@ -617,10 +634,31 @@ class _PackageValues:
         return values
 
     def package(self, players: tuple[str, ...]) -> _PackageValue | None:
-        if any(self.projected[p] <= 0 and self.seen[p] <= 0 for p in players):
+        if any(not self.has_value(p) for p in players):
             return None
         return _PackageValue(sum(self.projected[p] for p in players), sum(self.seen[p] for p in players),
                              _top(self.fp, players) if self.fp is not None else 0.0)
+
+    def has_value(self, pid: str) -> bool:
+        return self.projected[pid] > 0 or self.seen[pid] > 0
+
+    def assess(self, sides: list[TradeSide]) -> dict:
+        if not self.has_days:
+            return {"comparable": None, "concerns": ["There are no remaining fantasy games to compare."]}
+        concerns = []
+        # A two-team comparison is symmetric. Each team in a rotation has a different exchange.
+        for side in sides[:1] if len(sides) == 2 else sides:
+            prefix = f"{side.team_name}: " if len(sides) > 2 else ""
+            if not side.gives or not side.receives:
+                concerns.append(f"{prefix}This exchange sends players in one direction only.")
+                continue
+            give, get = self.package(tuple(side.gives)), self.package(tuple(side.receives))
+            if give is None or get is None:
+                names = ", ".join(self.names[p] for p in side.gives + side.receives if not self.has_value(p))
+                concerns.append(f"{prefix}{names} add no projected trade value above waivers at their expected availability.")
+            elif gap := give.gap(get):
+                concerns.append(prefix + gap)
+        return {"comparable": not concerns, "concerns": concerns}
 
 
 def _mutual_fit(me: dict, partners: list[dict]) -> tuple[float, float]:
@@ -678,7 +716,7 @@ def find_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeEvaluator | 
     `checked` counts the packages fully simulated per size ("2-for-1": 22, ...).
     """
     ev = evaluator or TradeEvaluator(ctx)
-    market = _PackageValues(ev)
+    market = ev.package_values()
     vals, cost, replacement = _screen_values(ctx, ev)
     seen = _seen_screen(ev)
     svals, scost, srepl = seen or (vals, cost, replacement)
@@ -891,7 +929,7 @@ def _package_search(ctx: AnalysisContext, ev: TradeEvaluator, team_id: int, part
     vals, cost, replacement = _screen_values(ctx, ev)
     seen = _seen_screen(ev)
     views = [(vals, cost, replacement)] + ([seen] if seen is not None else [])
-    market = _PackageValues(ev)
+    market = ev.package_values()
     fixed_package = tuple(fixed)
     fixed_value = market.package(fixed_package)
     if fixed_value is None:
@@ -977,7 +1015,7 @@ def find_three_team_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeE
     ev = evaluator or TradeEvaluator(ctx)
     vals, cost, _ = _screen_values(ctx, ev)
     others = [t.id for t in ctx.s.teams if t.id != team_id]
-    market = _PackageValues(ev)
+    market = ev.package_values()
     pools = {t: [(p, value) for p in ctx.team_roster(t) if (value := market.package((p,))) is not None]
              for t in [team_id, *others]}
     slack = {t: _slack(ev, t, min_partner_pct) for t in others}  # as in find_trades

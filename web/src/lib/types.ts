@@ -388,7 +388,22 @@ export interface TradeEval {
   summary: string;
   /** reason: why a balanced trade is balanced, in plain words; empty for any other trade. */
   fairness: { label: string; partner_accept_likelihood: number; reason: string };
+  package_check?: { comparable: boolean | null; concerns: string[] };
 }
+
+export interface TradeDraftInput {
+  team_a: number;
+  team_b: number;
+  a_gives: string[];
+  b_gives: string[];
+  team_c?: number;
+  c_gives?: string[];
+  send_to?: Record<string, number>;
+}
+
+export type AssistantTradeContext =
+  | { kind: "analysis"; trade: TradeDraftInput }
+  | { kind: "target" | "shop"; team_id: number; partner_id: number | null; players: string[]; counts: number[] };
 
 export interface TradeSuggestion {
   partner_id: number;

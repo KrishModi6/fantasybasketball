@@ -7,6 +7,7 @@ lineup simulations, trade evaluator or matchup simulator.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Callable
 
 from fbb.connectors.fileimport import normalize_name
@@ -154,8 +155,7 @@ class ToolBox:
                    "week": {"type": "integer", "description": "Matchup period; defaults to the current week."},
                    "sit": {"type": "array", "items": {"type": "string"}, "description": "Players to bench in the simulation."},
                }),
-            fn("league_trades", "The league's trades to judge: real trades that went through and trades posted on the "
-               "league board. For each: who sends whom, Courtside's numbers for every team "
+            fn("league_trades", "Completed league trades. For each: who sends whom, Courtside's numbers for every team "
                "(points per week, playoff and title odds before and after, verdict, fairness), how the league has voted on "
                "it if it went through (fair / not fair) with the user's own vote, and the league admin's ruling if there is one."),
             fn("league_news", "Recent NBA headlines that mention players in this league, with their fantasy teams. Context "
@@ -171,11 +171,11 @@ class ToolBox:
     # -- name resolution -----------------------------------------------------------------
 
     def team_id(self, ref: str | int | None, *, default_mine: bool = True) -> int:
+        ids = {t.id: t for t in self.snap.teams}
         if ref in (None, ""):
-            if default_mine and self.my_team_id is not None:
+            if default_mine and self.my_team_id in ids:
                 return self.my_team_id
             raise ToolError("Which team? The user hasn't claimed a team, so pass a team name.")
-        ids = {t.id: t for t in self.snap.teams}
         if str(ref).isdigit() and int(ref) in ids:
             return int(ref)
         low = str(ref).strip().lower()
@@ -198,7 +198,7 @@ class ToolBox:
         players = list(self.snap.players.values())
         low = ref.strip().lower()
         raw = [p.id for p in players if p.name.lower() == low]
-        if raw:
+        if len(raw) == 1:
             return raw[0]
         want = normalize_name(ref)  # accent/suffix-insensitive ("Luka Doncic" finds "Luka Dončić")
         exact = [p for p in players if normalize_name(p.name) == want]
@@ -321,6 +321,8 @@ class ToolBox:
             home = self.snap.players[pid].fantasy_team_id
             if home is None:
                 raise ToolError(f"{self._name(pid)} is a free agent, not on a team.")
+            if "from_team" in m and self.team_id(m["from_team"], default_mine=False) != home:
+                raise ToolError(f"{self._name(pid)} has changed teams. Refresh your trade and try again.")
             to = self.team_id(m["to_team"], default_mine=False)
             sends.setdefault(home, {})[pid] = to
             sends.setdefault(to, {})
@@ -353,7 +355,8 @@ class ToolBox:
                 "open_spot_pickups_either_way": [self._name(p) for p in s["open_spot_adds"]],
                 "valued_as_free_agent_pickup": [f"{self._name(p)} (as {self._name(fa)})" for p, fa in s["counted_as_pickups"]],
             })
-        return {"sides": sides, "fairness": ev["fairness"], "summary": ev["summary"],
+        return {"sides": sides, "lineup_fit": ev["fairness"]["label"], "lineup_reason": ev["fairness"]["reason"],
+                "package_check": ev["package_check"], "summary": ev["summary"],
                 "players": [{k: (_r(v) if isinstance(v, float) else v) for k, v in p.items()
                              if k in ("name", "fp_pg", "ros_games", "ros_points", "vorp", "injury_status", "games_out")}
                             for p in ev["players"]]}
@@ -361,38 +364,53 @@ class ToolBox:
     def trade_ideas(self, team: str | None = None, partner: str | None = None, uneven: bool = False) -> dict:
         tid = self.team_id(team)
         partners = [self.team_id(partner, default_mine=False)] if partner else None
-        rows = find_trades(self.ctx, tid, self.a.evaluator(), 2, 2, partners, limit=6,
+        checked: Counter = Counter()
+        rows = find_trades(self.ctx, tid, self.a.evaluator(), 2, 2, partners, limit=6, checked=checked,
                            sizes=None if uneven else EVEN_SIZES)
-        return {"team": self.snap.team(tid).name, "ideas": [{
+        return {"team": self.snap.team(tid).name, "simulated_packages": sum(checked.values()), "ideas": [{
             "partner": r["partner_name"], "give": [self._name(p) for p in r["give"]],
             "get": [self._name(p) for p in r["get"]], "my_pts_per_week_gain": _r(r["my_delta_per_week"]),
             "partner_change_pct": _r(r["partner_delta_pct"] * 100, 1), **_seen_pcts(r), "fit": r["fairness"]["label"],
         } for r in rows]}
 
-    def trade_offers(self, players: list[str], team: str | None = None, max_give: int = 3) -> dict:
+    def trade_offers(self, players: list[str], team: str | int | None = None, max_give: int = 3, *,
+                     counts: list[int] | None = None, expected_partner: int | None = None) -> dict:
         tid = self.team_id(team)
-        counts = frozenset(range(1, max(1, min(int(max_give), 3)) + 1))
+        sizes = frozenset(counts) if counts is not None else frozenset(range(1, max(1, min(int(max_give), 3)) + 1))
+        targets = [self.player_id(p) for p in players]
+        if expected_partner is not None:
+            pt = self.team_id(expected_partner, default_mine=False)
+            if not set(targets) <= set(self.ctx.team_roster(pt)):
+                raise ToolError("The target roster changed. Refresh the search and try again.")
+        checked: Counter = Counter()
         try:
-            r = find_offers(self.ctx, tid, [self.player_id(p) for p in players], self.a.evaluator(), counts, limit=6)
+            r = find_offers(self.ctx, tid, targets, self.a.evaluator(), sizes, checked=checked)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         offer = lambda o: {  # noqa: E731
             "give": [self._name(p) for p in o["give"]], "my_pts_per_week_gain": _r(o["my_delta_per_week"]),
             "partner_change_pct": _r(o["partner_delta_pct"] * 100, 1), **_seen_pcts(o), "fit": o["fairness"]["label"],
         }
-        return {"team": self.snap.team(tid).name, "partner": r["partner_name"], "get": [self._name(p) for p in r["get"]],
+        team_name, partner_name = self.snap.team(tid).name, r["partner_name"]
+        target_names = [self._name(p) for p in r["get"]]
+        return {"team": team_name, "partner": partner_name, "get": target_names,
+                "direction": f"{team_name} would receive {', '.join(target_names)} from {partner_name}. "
+                             f"In return, {team_name} would send its own players to {partner_name}.",
+                "offered_package_sizes": sorted(sizes), "simulated_packages": sum(checked.values()),
                 "offers": [offer(o) for o in r["offers"]],
                 "closest_refused_offers": [offer(o) for o in r["closest"]]}
 
-    def what_to_ask_for(self, players: list[str], partner: str | None = None, team: str | None = None,
-                        max_get: int | None = None) -> dict:
+    def what_to_ask_for(self, players: list[str], partner: str | int | None = None, team: str | int | None = None,
+                        max_get: int | None = None, *, counts: list[int] | None = None) -> dict:
         tid = self.team_id(team)
         pt = self.team_id(partner, default_mine=False) if partner else None
         # Even by default, as trade_ideas: an uneven ask counts the free agent the partner picks up.
-        counts = (frozenset({min(len(players), 3)}) if max_get is None
-                  else frozenset(range(1, max(1, min(int(max_get), 3)) + 1)))
+        sizes = frozenset(counts) if counts is not None else (
+            frozenset({min(len(players), 3)}) if max_get is None
+            else frozenset(range(1, max(1, min(int(max_get), 3)) + 1)))
+        checked: Counter = Counter()
         try:
-            r = find_asks(self.ctx, tid, [self.player_id(p) for p in players], pt, self.a.evaluator(), counts, limit=6)
+            r = find_asks(self.ctx, tid, [self.player_id(p) for p in players], pt, self.a.evaluator(), sizes, checked=checked)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         ask = lambda o: {  # noqa: E731
@@ -400,7 +418,13 @@ class ToolBox:
             "my_pts_per_week_gain": _r(o["my_delta_per_week"]), "partner_change_pct": _r(o["partner_delta_pct"] * 100, 1),
             **_seen_pcts(o), "fit": o["fairness"]["label"],
         }
-        return {"team": self.snap.team(tid).name, "give": [self._name(p) for p in r["give"]],
+        team_name = self.snap.team(tid).name
+        shop_names = [self._name(p) for p in r["give"]]
+        recipient = r["partner_name"] or "another team"
+        return {"team": team_name, "give": shop_names,
+                "direction": f"{team_name} would send {', '.join(shop_names)} to {recipient}. "
+                             f"In return, {team_name} would receive players from that team.",
+                "requested_package_sizes": sorted(sizes), "simulated_packages": sum(checked.values()),
                 "asks": [ask(o) for o in r["offers"]], "closest_refused_asks": [ask(o) for o in r["closest"]]}
 
     def three_team_trade_ideas(self, team: str | None = None, partner: str | None = None) -> dict:
@@ -413,7 +437,9 @@ class ToolBox:
             "moves": [{"player": self._name(m["player_id"]), "from": self.snap.team(m["from_team"]).name,
                        "to": self.snap.team(m["to_team"]).name} for m in r["moves"]],
             "my_pts_per_week_gain": _r(r["my_delta_per_week"]),
-            "partners": [{"team": s["team_name"], "change_pct": _r(s["delta_pct"] * 100, 1)} for s in r["partners"]],
+            "partners": [{"team": s["team_name"], "change_pct": _r(s["delta_pct"] * 100, 1),
+                          "season_avg_change_pct": None if s["seen_pct"] is None else _r(s["seen_pct"] * 100, 1)}
+                         for s in r["partners"]],
             "fit": r["fairness"]["label"],
         } for r in rows]}
 
@@ -469,8 +495,10 @@ class ToolBox:
             n = r["numbers"] or {}
             trades.append({
                 "trade": r["trade"]["text"], "when": r["at"][:10],
-                "status": {"done": "happened", "open": "proposed", "stale": "no longer possible"}.get(r["status"], "proposed"),
+                "status": "completed",
+                "numbers_available": bool(n.get("sides")),
                 "courtside_fairness": (n.get("fairness") or {}).get("label"), "courtside_summary": n.get("summary"),
+                "package_check": n.get("package_check"),
                 "numbers_from_undoing_a_finished_trade": bool(n.get("completed")),
                 "teams": [{"team": s["team_name"], "verdict": s["verdict"], "pts_per_week_change": _r(s["delta_per_week"]),
                            "rest_of_season_pct": _r((s["delta_pct"] or 0) * 100, 1),

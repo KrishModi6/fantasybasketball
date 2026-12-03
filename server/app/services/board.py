@@ -128,6 +128,8 @@ def refresh_board(db: Session, league: League) -> int:
     evaluator = analysis.evaluator()
     now = datetime.now(timezone.utc).isoformat()
     for post in posts:
+        if post.evaluation.get("status") == "done":
+            continue  # A later roster move can't undo a completed trade.
         sends = post_sends(post)
         status, note = trade_status(analysis.snapshot, sends)
         evaluation = dict(post.evaluation)

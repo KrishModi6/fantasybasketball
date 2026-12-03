@@ -11,7 +11,7 @@ import { useAuth } from "../lib/auth";
 import { count, fmt0, fmt1, pct, relTime, signed, signedPct, verdictTone } from "../lib/format";
 import { useActivity, useAiStatus, useTeam } from "../lib/queries";
 import { useToast } from "../lib/toast";
-import type { RulingCall, ThreeTeamSuggestion, TradeAsks, TradeEval, TradeMove, TradeOffer, TradeOffers, TradeSide, TradeSuggestion } from "../lib/types";
+import type { RulingCall, ThreeTeamSuggestion, TradeAsks, TradeDraftInput, TradeEval, TradeMove, TradeOffer, TradeOffers, TradeSide, TradeSuggestion } from "../lib/types";
 
 type Tab = "analyze" | "find" | "target" | "shop" | "board";
 type Side = "a" | "b" | "c";
@@ -43,24 +43,38 @@ function draftFromMoves(teams: number[], moves: TradeMove[]): Draft {
   };
 }
 
-function tradeBody(d: Draft) {
-  const body = { team_a: d.a, team_b: d.b, a_gives: d.aGives, b_gives: d.bGives };
+function tradeBody(d: Draft): TradeDraftInput {
+  const body = { team_a: d.a!, team_b: d.b!, a_gives: d.aGives, b_gives: d.bGives };
   if (d.c == null) return body;
-  const sendTo = Object.fromEntries(sidesOf(d).flatMap((s) => d[GIVES[s]].map((id) => [id, d[destOf(d, s, id)]])));
+  const sendTo = Object.fromEntries(sidesOf(d).flatMap((s) => d[GIVES[s]].map((id) => [id, d[destOf(d, s, id)]!])));
   return { ...body, team_c: d.c, c_gives: d.cGives, send_to: sendTo };
 }
 
+const TRADE_TABS = [
+  { value: "analyze", label: "Analyze" },
+  { value: "find", label: "Find trades" },
+  { value: "target", label: "Target a player" },
+  { value: "shop", label: "Shop a player" },
+  { value: "board", label: "League board" },
+] satisfies { value: Tab; label: string }[];
+
 export default function TradesPage() {
+  const { league } = useLeagueCtx();
+  return <TradeWorkspace key={league.id} />;
+}
+
+function TradeWorkspace() {
   const { myTeamId, teams } = useLeagueCtx();
   // The tool lives in the URL so Back (or reopening the app) returns to the same one.
   const [search, setSearch] = useSearchParams();
-  const tab = (search.get("tab") as Tab) || "analyze";
+  const tab = TRADE_TABS.find((t) => t.value === search.get("tab"))?.value ?? "analyze";
   const setTab = (t: Tab) => {
     const next = new URLSearchParams(search);
     next.set("tab", t);
-    setSearch(next, { replace: true });
+    for (const key of ["target", "from", "shop", "team"]) next.delete(key);
+    setSearch(next);
   };
-  const [autoRun, setAutoRun] = useState(false);
+  const [submitted, setSubmitted] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<Draft>(() => twoTeam(
     myTeamId ?? teams[0]?.id ?? null,
     teams.find((t) => t.id !== (myTeamId ?? teams[0]?.id))?.id ?? null,
@@ -69,26 +83,19 @@ export default function TradesPage() {
   ));
   const load = (d: Draft) => {
     setDraft(d);
-    setAutoRun(true);
+    setSubmitted(d);
     setTab("analyze");
   };
   return (
     <>
-      <PageHead title="Trades"
-        desc="Trades are judged on each team's optimal daily lineups for the rest of the season (positions, schedule overlap, depth, and the roster spot a trade frees or costs), then on a season simulation." />
-      <div className="stack" style={{ gap: 0 }}>
-        <SubTabs label="Trade tools" value={tab} onChange={setTab} tabs={[
-          { value: "analyze", label: "Analyze" },
-          { value: "find", label: "Find trades" },
-          { value: "target", label: "Target a player" },
-          { value: "shop", label: "Shop a player" },
-          { value: "board", label: "League board" },
-        ]} />
+      <PageHead title="Trades" desc="Compare player value and see how a deal changes each team's lineup." />
+      <div className="stack trade-workspace" style={{ gap: 0 }}>
+        <SubTabs<Tab> label="Trade tools" value={tab} onChange={setTab} tabs={TRADE_TABS} />
         <div style={{ paddingTop: 10 }}>
-          {tab === "analyze" && <Analyzer draft={draft} setDraft={setDraft} autoRun={autoRun} />}
+          {tab === "analyze" && <Analyzer draft={draft} setDraft={setDraft} submitted={submitted} setSubmitted={setSubmitted} />}
           {tab === "find" && <Finder onLoad={load} />}
-          {tab === "target" && <Targeter key={search.get("target") ?? ""} onLoad={load} />}
-          {tab === "shop" && <Shopper key={search.get("shop") ?? ""} onLoad={load} />}
+          {tab === "target" && <Targeter key={`${search.get("target")}:${search.get("from")}`} onLoad={load} />}
+          {tab === "shop" && <Shopper key={`${search.get("shop")}:${search.get("team")}`} onLoad={load} />}
           {tab === "board" && <Board onLoad={load} />}
         </div>
       </div>
@@ -108,7 +115,7 @@ function RosterPicker({ title, label, teamId, picked, onToggle, onTeam, others, 
   dest?: { options: { side: Side; name: string }[]; of: (id: string) => Side; set: (id: string, to: Side) => void };
 }) {
   const { league, teams, myTeamId } = useLeagueCtx();
-  const { data, isLoading } = useTeam(league.id, teamId);
+  const { data, isLoading, error } = useTeam(league.id, teamId);
   const sorting = useSort<"fp_pg" | "ros_value">();
   return (
     <Panel title={title} flush actions={
@@ -117,6 +124,7 @@ function RosterPicker({ title, label, teamId, picked, onToggle, onTeam, others, 
       </select>
     }>
       {isLoading && <div style={{ padding: 10 }}><LoadingBlock rows={6} /></div>}
+      {error && <ErrorBox error={error} />}
       {data && (
         <div className="table-wrap pick-list" style={{ border: 0, borderTop: "1px solid var(--border)" }}>
           <table className="data">
@@ -159,7 +167,7 @@ function RosterPicker({ title, label, teamId, picked, onToggle, onTeam, others, 
 
 function tradeQuestion(ev: TradeEval): string {
   const name = (id: string) => ev.players.find((p) => p.player_id === id)?.name ?? id;
-  const ask = " Who wins it and why, what are the risks, and is there a better version of this deal?";
+  const ask = " Explain the player-value gaps, lineup impact for each team and main risks.";
   if (ev.sides.length > 2) {
     const team = (id: number) => ev.sides.find((s) => s.team_id === id)?.team_name ?? `Team ${id}`;
     const sends = ev.sides.map((s) => `${s.team_name} sends ${(ev.moves ?? []).filter((m) => m.from_team === s.team_id)
@@ -171,14 +179,14 @@ function tradeQuestion(ev: TradeEval): string {
     + `${a.receives.map(name).join(", ") || "nothing"}.${ask}`;
 }
 
-function Analyzer({ draft, setDraft, autoRun }: { draft: Draft; setDraft: (d: Draft) => void; autoRun: boolean }) {
+function Analyzer({ draft, setDraft, submitted, setSubmitted }: {
+  draft: Draft; setDraft: (d: Draft) => void; submitted: Draft | null; setSubmitted: (d: Draft) => void;
+}) {
   const { league, teams, teamName } = useLeagueCtx();
   const ai = useAiStatus();
   const toast = useToast();
   const qc = useQueryClient();
   const [note, setNote] = useState("");
-  // The evaluated trade is whatever was last submitted; editing the selection marks results as stale.
-  const [submitted, setSubmitted] = useState<Draft | null>(autoRun ? draft : null);
   const evaluate = useQuery({
     queryKey: ["league", league.id, "evaluate", submitted],
     queryFn: () => api<TradeEval>(`/api/leagues/${league.id}/trades/evaluate`, { body: tradeBody(submitted!) }),
@@ -253,18 +261,18 @@ function Analyzer({ draft, setDraft, autoRun }: { draft: Draft; setDraft: (d: Dr
       {evaluate.data && (
         <>
           <TradeResult ev={evaluate.data} />
-          {ai.data?.enabled && (
+          {!stale && submitted && ai.data?.enabled && (
             <div className="toolbar">
-              <Link className="btn" to={askPath(league.id, { prompt: tradeQuestion(evaluate.data) })}>Ask AI about this trade</Link>
-              <span className="small muted">Get a plain-English read on the numbers, the risks, and a message to send.</span>
+              <Link className="btn" to={askPath(league.id, { prompt: tradeQuestion(evaluate.data) })}
+                state={{ tradeContext: { kind: "analysis", trade: tradeBody(submitted) } }}>Ask AI about this trade</Link>
             </div>
           )}
-          <Panel title="Post to league board">
+          {!stale && <Panel title="Post to league board">
             <div className="row wrap">
               <input className="input" style={{ flex: 1, minWidth: 220 }} placeholder="Note (optional)" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} aria-label="Note" />
               <button className="btn" onClick={() => share.mutate()} disabled={share.isPending}>Post</button>
             </div>
-          </Panel>
+          </Panel>}
         </>
       )}
     </div>
@@ -298,7 +306,6 @@ function SidePanel({ s }: { s: TradeSide }) {
 
 export function TradeResult({ ev }: { ev: TradeEval }) {
   const { openPlayer, teamName } = useLeagueCtx();
-  const [, ...partners] = ev.sides;
   const three = ev.sides.length > 2;
   const cols = three ? "cols-3" : "cols-2";
   // Three-team trades: where each player ends up (traded, picked up to fill a spot, or dropped).
@@ -313,12 +320,19 @@ export function TradeResult({ ev }: { ev: TradeEval }) {
         {ev.sides.map((s) => <SidePanel key={s.team_id} s={s} />)}
       </div>
       <Notice>
-        <strong><Term t="fit">{ev.fairness.label}</Term>.</strong> {ev.fairness.reason} {ev.summary} <Term t="accept">Chance {partners.map((p) => p.team_name).join(" and ")} {three ? "both see" : "sees"} it
-        as a gain</Term>: {pct(ev.fairness.partner_accept_likelihood)}.
+        <strong>Lineup fit is <Term t="fit">{ev.fairness.label}</Term>.</strong> {ev.fairness.reason} {ev.summary}
         {ev.sides.every((s) => s.seen_delta_per_week != null) && (
           <> On the season averages each manager sees on ESPN: {ev.sides.map((s) => `${s.team_name} ${signed(s.seen_delta_per_week ?? 0)} per week (${signedPct(s.seen_delta_pct ?? 0)})`).join(", ")}.</>
         )}
       </Notice>
+      {ev.package_check && (
+        <Notice level={ev.package_check.comparable === false ? "warn" : "info"}>
+          <strong>{ev.package_check.comparable == null ? "Player value is unavailable."
+            : ev.package_check.comparable ? "The player packages are comparable."
+              : "The player packages fall outside the finder's value limits."}</strong>
+          {ev.package_check.concerns.length > 0 && <> {ev.package_check.concerns.join(" ")}</>}
+        </Notice>
+      )}
       <div className={`grid ${cols}`} style={{ alignItems: "start" }}>
         {ev.math.map((m) => (
           <Panel key={m.team_id} title={`Calculation: ${m.team_name}`}>
@@ -398,17 +412,21 @@ function TwoTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
     <div className="stack">
       <div className="toolbar">
         <label className="field-inline"><span className="label">For</span>
-          <select className="select" value={team ?? ""} onChange={(e) => setTeam(Number(e.target.value))}>
+          <select className="select" value={team ?? ""} onChange={(e) => {
+            setTeam(Number(e.target.value));
+            if (e.target.value === partner) setPartner("");
+            setRun(0);
+          }}>
             {teams.map((t) => <option key={t.id} value={t.id}>{t.name}{t.id === myTeamId ? " (you)" : ""}</option>)}
           </select>
         </label>
         <label className="field-inline"><span className="label">Package</span>
-          <select className="select" value={shape} onChange={(e) => setShape(e.target.value)}>
+          <select className="select" value={shape} onChange={(e) => { setShape(e.target.value); setRun(0); }}>
             {Object.entries(PACKAGES).map(([value, p]) => <option key={value} value={value}>{p.label}</option>)}
           </select>
         </label>
         <label className="field-inline"><span className="label">Partner</span>
-          <select className="select" value={partner} onChange={(e) => setPartner(e.target.value)}>
+          <select className="select" value={partner} onChange={(e) => { setPartner(e.target.value); setRun(0); }}>
             <option value="">Any team</option>
             {teams.filter((t) => t.id !== team).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
@@ -420,8 +438,10 @@ function TwoTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
       </p>
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && <LoadingBlock rows={6} />}
-      {q.data && q.data.suggestions.length === 0 && <Panel><Empty title="No trade met both teams' thresholds">Try a different package size or trade partner.</Empty></Panel>}
-      {q.data && (["two", "three"] as const).map((word, i) => {
+      {run > 0 && q.data && q.data.suggestions.length === 0 && <Panel><Empty title="No qualifying trade found">
+        {Object.keys(q.data.checked ?? {}).length ? "The comparable packages fell short on lineup fit." : "No comparable player packages matched these filters."}
+      </Empty></Panel>}
+      {run > 0 && q.data && (["two", "three"] as const).map((word, i) => {
         const n = i + 2;
         const simulated = q.data.checked?.[`${n}-for-${n}`] ?? 0;
         if (!sizes.includes(`${n}-${n}`) || !simulated || q.data.suggestions.some((s) => s.give.length === n && s.get.length === n)) return null;
@@ -431,7 +451,7 @@ function TwoTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
           </p>
         );
       })}
-      {q.data && q.data.suggestions.length > 0 && (
+      {run > 0 && q.data && q.data.suggestions.length > 0 && (
         <Panel flush>
           <div className="table-wrap">
             <table className="data">
@@ -492,20 +512,21 @@ function ThreeTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
         <label className="field-inline"><span className="label">For</span>
           <select className="select" value={team ?? ""} onChange={(e) => {
             setTeam(Number(e.target.value));
+            setRun(0);
             if (e.target.value === partner) { setPartner(partner2); setPartner2(""); } else if (e.target.value === partner2) setPartner2("");
           }}>
             {teams.map((t) => <option key={t.id} value={t.id}>{t.name}{t.id === myTeamId ? " (you)" : ""}</option>)}
           </select>
         </label>
         <label className="field-inline"><span className="label">Including</span>
-          <select className="select" value={partner} onChange={(e) => { setPartner(e.target.value); if (!e.target.value || e.target.value === partner2) setPartner2(""); }}>
+          <select className="select" value={partner} onChange={(e) => { setPartner(e.target.value); setRun(0); if (!e.target.value || e.target.value === partner2) setPartner2(""); }}>
             <option value="">Any two teams</option>
             {teams.filter((t) => t.id !== team).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </label>
         {partner && (
           <label className="field-inline"><span className="label">and</span>
-            <select className="select" value={partner2} onChange={(e) => setPartner2(e.target.value)}>
+            <select className="select" value={partner2} onChange={(e) => { setPartner2(e.target.value); setRun(0); }}>
               <option value="">Any team</option>
               {teams.filter((t) => t.id !== team && String(t.id) !== partner).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
@@ -518,14 +539,14 @@ function ThreeTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
       </p>
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && <LoadingBlock rows={6} />}
-      {q.data && !q.isFetching && q.data.suggestions.length === 0 && (
+      {run > 0 && q.data && !q.isFetching && q.data.suggestions.length === 0 && (
         <Panel><Empty title="No three-team trade works for all three teams">
           {q.data.checked?.["3-team"]
             ? `Fully simulated ${count(q.data.checked["3-team"], "rotation")}. None helped you while staying fair to both other teams.`
             : "Try including another team, or search two-team trades."}
         </Empty></Panel>
       )}
-      {q.data && !q.isFetching && q.data.suggestions.length > 0 && (
+      {run > 0 && q.data && !q.isFetching && q.data.suggestions.length > 0 && (
         <Panel flush>
           <div className="table-wrap">
             <table className="data">
@@ -634,20 +655,24 @@ function Targeter({ onLoad }: { onLoad: (d: Draft) => void }) {
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && !q.data && <LoadingBlock rows={6} />}
       {stale && q.data && <Notice level="warn">Your picks changed since this search. Find offers again to update the list.</Notice>}
-      {q.data && <OfferResults data={q.data} team={submitted!.team!} onLoad={onLoad} />}
+      {!stale && q.data && submitted && <OfferResults data={q.data} search={submitted} onLoad={onLoad} />}
     </div>
   );
 }
 
-function OfferResults({ data, team, onLoad }: { data: TradeOffers; team: number; onLoad: (d: Draft) => void }) {
+function OfferResults({ data, search, onLoad }: { data: TradeOffers; search: TargetSearch; onLoad: (d: Draft) => void }) {
   const { league } = useLeagueCtx();
   const ai = useAiStatus();
   const want = andList(data.get_names);
-  const analyze = (o: TradeOffer) => onLoad(twoTeam(team, data.partner_id, o.give, data.get));
+  const analyze = (o: TradeOffer) => onLoad(twoTeam(search.team, data.partner_id, o.give, data.get));
   const best = data.offers[0];
+  const prompt = best ? `Compare the qualifying offers for ${want} and draft a message for the best one.`
+    : `Explain why the search found no qualifying offers for ${want}.`;
   const askAi = ai.data?.enabled && (
     <div className="toolbar">
-      <Link className="btn" to={askPath(league.id, { prompt: `What should I offer ${data.partner_name} for ${want}? Compare the best offers, say which one to send first, and write a short message I could send them.` })}>Ask AI about these offers</Link>
+      <Link className="btn" to={askPath(league.id, { prompt })}
+        state={{ tradeContext: { kind: "target", team_id: search.team, partner_id: data.partner_id,
+          players: data.get, counts: OFFER_SIZES[search.size]!.give.split(",").map(Number) } }}>Ask AI about this search</Link>
     </div>
   );
   if (!best) {
@@ -655,7 +680,8 @@ function OfferResults({ data, team, onLoad }: { data: TradeOffers; team: number;
       <div className="stack">
         <Panel>
           <Empty title={`No fair offer found for ${want}`}>
-            {data.closest.length ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team." : "Try a different package size or target."}
+            {data.closest.length ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team."
+              : Object.keys(data.checked).length ? "The comparable packages fell short on lineup fit." : "No comparable offer matched these players and package sizes."}
           </Empty>
         </Panel>
         {data.closest.length > 0 && <OfferTable title="Closest offers" offers={data.closest} show="give" onAnalyze={analyze} />}
@@ -793,24 +819,25 @@ function Shopper({ onLoad }: { onLoad: (d: Draft) => void }) {
       {q.error && <ErrorBox error={q.error} />}
       {q.isFetching && !q.data && <LoadingBlock rows={6} />}
       {stale && q.data && <Notice level="warn">Your picks changed since this search. Search again to update the list.</Notice>}
-      {q.data && <AskResults data={q.data} team={submitted!.team!} onLoad={onLoad} />}
+      {!stale && q.data && submitted && <AskResults data={q.data} search={submitted} onLoad={onLoad} />}
     </div>
   );
 }
 
-function AskResults({ data, team, onLoad }: { data: TradeAsks; team: number; onLoad: (d: Draft) => void }) {
+function AskResults({ data, search, onLoad }: { data: TradeAsks; search: ShopSearch; onLoad: (d: Draft) => void }) {
   const { league } = useLeagueCtx();
   const ai = useAiStatus();
   const shopping = andList(data.give_names);
   const everyTeam = data.partner_id == null;
-  const analyze = (o: TradeOffer) => onLoad(twoTeam(team, o.partner_id, data.give, o.get));
+  const analyze = (o: TradeOffer) => onLoad(twoTeam(search.team, o.partner_id, data.give, o.get));
   const best = data.offers[0];
-  const prompt = data.partner_name
-    ? `${data.partner_name} wants ${shopping} but won't make an offer. What should I ask them for? Compare the best packages, say which to propose first, and write a short message I could send them.`
-    : `Which teams should I shop ${shopping} to, and what should I ask each for? Compare the best packages and write a short message I could send.`;
+  const prompt = best ? `Compare the qualifying returns for ${shopping} and draft a message for the best one.`
+    : `Explain why the search found no qualifying return for ${shopping}.`;
   const askAi = ai.data?.enabled && (
     <div className="toolbar">
-      <Link className="btn" to={askPath(league.id, { prompt })}>Ask AI about these</Link>
+      <Link className="btn" to={askPath(league.id, { prompt })}
+        state={{ tradeContext: { kind: "shop", team_id: search.team, partner_id: data.partner_id,
+          players: data.give, counts: ASK_SIZES[search.size]!.get(data.give.length).split(",").map(Number) } }}>Ask AI about this search</Link>
     </div>
   );
   if (!best) {
@@ -820,7 +847,7 @@ function AskResults({ data, team, onLoad }: { data: TradeAsks; team: number; onL
           <Empty title={`No fair return for ${shopping}${data.partner_name ? ` from ${data.partner_name}` : ""}`}>
             {data.closest.length
               ? "The packages below are comparable in player value. Each projects a small lineup loss for the other team."
-              : "Try a different package size or trade partner."}
+              : Object.keys(data.checked).length ? "The comparable packages fell short on lineup fit." : "No comparable return matched these players and package sizes."}
           </Empty>
         </Panel>
         {data.closest.length > 0 && <OfferTable title="Closest asks" offers={data.closest} show="get" withTeam={everyTeam} onAnalyze={analyze} />}
@@ -891,15 +918,14 @@ export function Board({ onLoad }: { onLoad: (d: Draft) => void }) {
     mutationFn: (id: number) => api(`/api/leagues/${league.id}/trades/board/${id}`, { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["league", league.id, "board"] }),
   });
-  if (isLoading) return <LoadingBlock rows={6} />;
-  if (error) return <ErrorBox error={error} />;
   if (!data?.length) {
     return (
       <div className="stack">
         <RecentMoves />
         <LeagueVotes />
         <LeagueRulings />
-        <Panel><Empty title="No trades posted yet">Evaluate a trade and post it to share the numbers with the league. They update automatically after every refresh.</Empty></Panel>
+        {isLoading ? <LoadingBlock rows={6} /> : error ? <ErrorBox error={error} />
+          : <Panel><Empty title="No trades posted yet">Evaluate a trade and post it to share the numbers with the league.</Empty></Panel>}
       </div>
     );
   }
@@ -909,7 +935,7 @@ export function Board({ onLoad }: { onLoad: (d: Draft) => void }) {
       <RecentMoves />
       <LeagueVotes />
       <LeagueRulings />
-      <Panel flush note="Numbers update automatically after every refresh, so they always reflect the latest stats and rosters.">
+      <Panel flush note="Open ideas update after each refresh. Closed ideas show their last evaluation.">
         <div className="table-wrap">
           <table className="data">
             <thead>
@@ -934,6 +960,7 @@ export function Board({ onLoad }: { onLoad: (d: Draft) => void }) {
                       <div className="tiny">
                         {status === "done" && <Tag tone="up">Happened</Tag>}
                         {status === "stale" && <Tag tone="warn">No longer possible</Tag>}{" "}
+                        {p.evaluation.package_check?.comparable === false && <Tag tone="warn">Player-value gap</Tag>}{" "}
                         {p.ruling && <><RulingTag ruling={p.ruling} />{" "}</>}
                         <span className="faint">
                           {status === "open" ? `Updated ${relTime(p.evaluation.as_of ?? p.created_at)}` : p.evaluation.status_note}
@@ -946,9 +973,9 @@ export function Board({ onLoad }: { onLoad: (d: Draft) => void }) {
                     <td className="wrap hide-sm muted">{p.note || "–"}</td>
                     <td className="n">
                       <div className="row" style={{ justifyContent: "flex-end" }}>
-                        <button className="btn" onClick={() => onLoad(draftFromMoves(p.teams, p.moves))}>Re-run</button>
+                        {status === "open" && <button className="btn" onClick={() => onLoad(draftFromMoves(p.teams, p.moves))}>Analyze</button>}
                         {(p.author_id === user?.id || league.me?.role === "owner") && (
-                          <button className="btn danger" onClick={() => del.mutate(p.id)}>Delete</button>
+                          <button className="btn danger" disabled={del.isPending} onClick={() => del.mutate(p.id)}>Delete</button>
                         )}
                       </div>
                     </td>
