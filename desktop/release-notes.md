@@ -1,6 +1,12 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 0.6.9
+## What's new in 0.6.10
+
+- **Win chance by day.** **Matchups** now shows how a matchup's odds moved through the week. A chart tracks your chance to win, and a row for each day gives both teams' odds going into that day's games ("Tue, Oct 20: 55% to 45%"), how much they moved since the day before, the score at that point and when Courtside saved them. During the week it ends with **Now**, the simulation at the top of the page. Once the week is over it ends with **Final**: who won.
+- **Past weeks too.** Pick a finished week and select any row of its results to see how that matchup's odds moved. Your own matchup is picked when the page opens.
+- **Starts now.** Courtside can't work out afterwards what its odds were on an earlier day, so it now saves every matchup's odds each time it refreshes your league. Weeks before this update have none, and a day Courtside stayed closed says **Not refreshed**. Open it once a day, before the games if you can, to fill in every day.
+
+## In 0.6.9
 
 - **Next week is one week, not two.** Courtside thought ESPN's Matchup 7 ran two weeks, Nov 30 to Dec 13, because the NBA Cup leaves both weeks short on games. ESPN keeps them apart: Matchup 7 is Nov 30 to Dec 6 and Matchup 8 is Dec 7 to 13. Courtside now does too, so next week's projected points and win odds cover 7 days instead of 14.
 - **The rest of the calendar matches ESPN.** The one two-week regular-season matchup is now Matchup 18, Feb 15 to 28, around the All-Star break, and Matchup 19 is Mar 1 to 7. The playoffs run Mar 8 to 21 and Mar 22 to Apr 4, since ESPN's season ends a week before the NBA's. Before, every matchup after Matchup 6 was a week off, and the final round ran to Apr 11.

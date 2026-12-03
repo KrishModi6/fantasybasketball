@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.orm import Session
 
 from fbb.matchup_sim import DEFAULT_SIMS, MatchupSimulator, finished_weeks, week_options, week_results
 from fbb.strength import MatchupModel
 
+from ..db import get_db
 from ..schemas import SimulateIn
 from ..services.analysis import LeagueAnalysis
+from ..services.odds import odds_history
 from .analysis import analysis
 
 router = APIRouter(prefix="/api/leagues/{league_id}/matchups", tags=["matchups"])
@@ -47,6 +50,16 @@ def matchups(a: LeagueAnalysis = Depends(analysis), matchup_period: int | None =
         })
     return {"weeks": weeks, "matchup_period": mp, "matchups": rows, "final": False, "results": [],
             "scoring": scoring}
+
+
+@router.get("/odds")
+def odds(team_a: int = Query(...), team_b: int = Query(...), matchup_period: int = Query(..., ge=1),
+         a: LeagueAnalysis = Depends(analysis), db: Session = Depends(get_db)):
+    """How the win odds of a week's matchup moved, from the odds saved at each refresh (services/odds.py)."""
+    teams = {t.id for t in a.snapshot.teams}
+    if team_a not in teams or team_b not in teams:
+        raise HTTPException(404, "Team not found")
+    return odds_history(db, a.league_id, a.ctx, matchup_period, team_a, team_b)
 
 
 @router.post("/simulate")

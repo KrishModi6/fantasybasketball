@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Distribution, MarginChart, SERIES_A, SERIES_B } from "../components/charts";
+import { Distribution, MarginChart, OddsLine, SERIES_A, SERIES_B } from "../components/charts";
 import { useLeagueCtx } from "../components/Layout";
 import { Delta, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, PageHead, Panel, PlayerName, Term } from "../components/ui";
 import { askPath } from "../lib/ai";
 import { api } from "../lib/api";
-import { fmt0, fmt1, pct, shortDate } from "../lib/format";
+import { dayTime, fmt0, fmt1, pct, shortDate } from "../lib/format";
 import { useAiStatus } from "../lib/queries";
-import type { SimResult, SimTeam, WeekMatchup, WeekOption, WeekResult } from "../lib/types";
+import type { OddsHistory, SimResult, SimTeam, WeekMatchup, WeekOption, WeekResult } from "../lib/types";
 
 interface WeekData {
   weeks: WeekOption[];
@@ -37,18 +37,21 @@ export default function MatchupsPage() {
   const final = Boolean(week.data?.final); // a week already played: its results, nothing to simulate
   const shownWeek = week.data?.weeks.find((w) => w.matchup_period === mp);
 
-  // Selected pairing: URL params, else my matchup this week, else the first one.
+  // Selected pairing: URL params, else my matchup this week, else the first one. A finished week only has its
+  // real matchups to show, so a pairing from another week falls back to the default there.
   const urlA = params.get("a") ? Number(params.get("a")) : null;
   const urlB = params.get("b") ? Number(params.get("b")) : null;
+  const pairings = useMemo(() => (final ? week.data?.results ?? [] : week.data?.matchups ?? []), [week.data, final]);
   const defaultPair = useMemo<[number, number] | null>(() => {
-    const ms = week.data?.matchups ?? [];
-    const mine = ms.find((m) => m.home_id === myTeamId || m.away_id === myTeamId);
+    const mine = pairings.find((m) => m.home_id === myTeamId || m.away_id === myTeamId);
     if (mine) return mine.home_id === myTeamId ? [mine.home_id, mine.away_id] : [mine.away_id, mine.home_id];
-    if (ms[0]) return [ms[0].home_id, ms[0].away_id];
+    if (pairings[0]) return [pairings[0].home_id, pairings[0].away_id];
     return teams.length > 1 ? [teams[0]!.id, teams[1]!.id] : null;
-  }, [week.data, myTeamId, teams]);
-  const a = urlA ?? defaultPair?.[0] ?? null;
-  const b = urlB ?? defaultPair?.[1] ?? null;
+  }, [pairings, myTeamId, teams]);
+  const urlPairPlayed = pairings.some((m) => (m.home_id === urlA && m.away_id === urlB) || (m.home_id === urlB && m.away_id === urlA));
+  const useUrl = urlA != null && urlB != null && (!final || urlPairPlayed);
+  const a = (useUrl ? urlA : null) ?? defaultPair?.[0] ?? null;
+  const b = (useUrl ? urlB : null) ?? defaultPair?.[1] ?? null;
 
   const [exclude, setExclude] = useState<string[]>([]);
   useEffect(() => setExclude([]), [a, b, mp]);
@@ -75,6 +78,21 @@ export default function MatchupsPage() {
     staleTime: 5 * 60_000,
   });
   const toggle = (pid: string) => setExclude((xs) => (xs.includes(pid) ? xs.filter((x) => x !== pid) : [...xs, pid]));
+
+  const odds = useQuery({
+    queryKey: ["league", league.id, "odds", mp, a, b],
+    queryFn: () => api<OddsHistory>(`/api/leagues/${league.id}/matchups/odds?matchup_period=${mp}&team_a=${a}&team_b=${b}`),
+    enabled: a != null && b != null && a !== b && mp != null,
+  });
+  // The live simulation is the latest point, when it's this pairing and nobody is sitting out.
+  const s = sim.data;
+  const nowOdds = s && s.is_current && s.matchup_period === mp && exclude.length === 0
+    && s.teams[0].team_id === a && s.teams[1].team_id === b
+    ? { a_win: s.teams[0].win_prob, b_win: s.teams[1].win_prob, a_score: s.teams[0].accrued, b_score: s.teams[1].accrued }
+    : null;
+  const oddsPanel = odds.data && a != null && b != null
+    ? <OddsByDay data={odds.data} aName={teamName(a)} bName={teamName(b)} now={final ? null : nowOdds} />
+    : null;
 
   return (
     <>
@@ -115,8 +133,13 @@ export default function MatchupsPage() {
           </div>
 
           {final && (
-            <WeekResults title={`${shownWeek ? weekName(shownWeek) : `Week ${mp}`} results`}
-              rows={week.data.results ?? []} points={week.data.scoring === "points"} myTeamId={myTeamId} />
+            <div className="stack">
+              <WeekResults title={`${shownWeek ? weekName(shownWeek) : `Week ${mp}`} results`}
+                rows={week.data.results ?? []} points={week.data.scoring === "points"} myTeamId={myTeamId}
+                selected={a != null && b != null ? [a, b] : null}
+                onSelect={(r) => (r.away_id === myTeamId ? setPair(r.away_id, r.home_id) : setPair(r.home_id, r.away_id))} />
+              {oddsPanel}
+            </div>
           )}
 
           {!final && week.data.matchups.length > 0 && (
@@ -148,15 +171,19 @@ export default function MatchupsPage() {
 
           {!final && sim.error && <ErrorBox error={sim.error} />}
           {!final && sim.isLoading && <LoadingBlock rows={10} />}
-          {!final && sim.data && <SimView r={sim.data} exclude={exclude} onToggle={toggle} busy={sim.isFetching} />}
+          {!final && sim.data && <SimView r={sim.data} exclude={exclude} onToggle={toggle} busy={sim.isFetching} extra={oddsPanel} />}
         </>
       )}
     </>
   );
 }
 
-/** A finished week: ESPN's final scores, the winner in bold, your matchup marked and summed up. */
-export function WeekResults({ title, rows, points, myTeamId }: { title: string; rows: WeekResult[]; points: boolean; myTeamId: number | null }) {
+/** A finished week: ESPN's final scores, the winner in bold, your matchup marked and summed up. With ``onSelect``,
+ * a row can be picked to see how its odds moved (``selected`` is the pair shown). */
+export function WeekResults({ title, rows, points, myTeamId, selected, onSelect }: {
+  title: string; rows: WeekResult[]; points: boolean; myTeamId: number | null;
+  selected?: [number, number] | null; onSelect?: (r: WeekResult) => void;
+}) {
   const score = (v: number) => (points ? fmt1(v) : fmt0(v));
   const mine = rows.find((r) => r.home_id === myTeamId || r.away_id === myTeamId);
   let note = points ? "Final scores from ESPN." : "Categories won, from ESPN.";
@@ -166,6 +193,7 @@ export function WeekResults({ title, rows, points, myTeamId }: { title: string; 
     const verb = mine.winner === "TIE" ? "tied" : (mine.winner === "HOME") === home ? "beat" : "lost to";
     note = `You ${verb} ${foe}, ${score(me)} to ${score(them)}.`;
   }
+  if (onSelect && rows.length > 1) note += " Select a row to see how its odds moved.";
   return (
     <Panel title={title} flush note={note}>
       {rows.length === 0 ? <Empty title="No matchups this week" /> : (
@@ -177,8 +205,10 @@ export function WeekResults({ title, rows, points, myTeamId }: { title: string; 
                 const homeWon = r.winner === "HOME";
                 const awayWon = r.winner === "AWAY";
                 const margin = Math.abs(r.home_score - r.away_score);
+                const picked = selected != null && selected.includes(r.home_id) && selected.includes(r.away_id);
+                const cls = [r === mine && "mine", onSelect && "clickable", onSelect && picked && "selected"].filter(Boolean).join(" ");
                 return (
-                  <tr key={`${r.home_id}-${r.away_id}`} className={r === mine ? "mine" : ""}>
+                  <tr key={`${r.home_id}-${r.away_id}`} className={cls} onClick={onSelect ? () => onSelect(r) : undefined}>
                     <td className={homeWon ? "strong" : ""}>{r.home_name}{r.home_id === myTeamId ? " (you)" : ""}</td>
                     <td className={`n ${homeWon ? "strong" : "muted"}`}>{score(r.home_score)}</td>
                     <td className={`n ${awayWon ? "strong" : "muted"}`}>{score(r.away_score)}</td>
@@ -198,7 +228,114 @@ export function WeekResults({ title, rows, points, myTeamId }: { title: string; 
   );
 }
 
-function SimView({ r, exclude, onToggle, busy }: { r: SimResult; exclude: string[]; onToggle: (pid: string) => void; busy: boolean }) {
+const DAY_MS = 86_400_000;
+const NOON_MS = 12 * 3_600_000;
+
+interface OddsRow { key: string; day: string; a: ReactNode; b: ReactNode; change: number | null; score: string; saved: string }
+
+/**
+ * How a matchup's win chance moved through its week, from the odds Courtside saved at each refresh: a chart of
+ * every reading and a row for each day with the odds going into its games. Ends with the result of a finished
+ * week, or with the live simulation (``now``) during one.
+ */
+export function OddsByDay({ data, aName, bName, now }: {
+  data: OddsHistory; aName: string; bName: string;
+  now?: { a_win: number; b_win: number; a_score: number | null; b_score: number | null } | null;
+}) {
+  if (!data.scheduled || data.days.length === 0) return null;
+  const score = (v: number) => (data.scoring === "points" ? fmt1(v) : fmt0(v));
+  const note = "The odds going into each day's games, as Courtside had them when it refreshed your league.";
+  if (data.points.length === 0) {
+    return (
+      <Panel title="Win chance by day" note={note}>
+        <Empty title="No odds saved for this week">
+          <span className="small muted">Courtside saves each matchup's odds whenever it refreshes your league, starting with version 0.6.10. Weeks before that have none.</span>
+        </Empty>
+      </Panel>
+    );
+  }
+
+  const rows: OddsRow[] = [];
+  let prev: number | null = null;
+  for (const d of data.days) {
+    const o = d.odds;
+    const day = d.date ? shortDate(d.date, true) : `Day ${d.period}`;
+    if (!o) {
+      rows.push({ key: String(d.period), day, a: "–", b: "–", change: null, score: "", saved: "Not refreshed" });
+      continue;
+    }
+    rows.push({ key: String(d.period), day, a: pct(o.a_win), b: pct(o.b_win), change: prev == null ? null : o.a_win - prev,
+      score: `${score(o.a_score)} – ${score(o.b_score)}`, saved: dayTime(o.at) });
+    prev = o.a_win;
+  }
+  const r = data.result;
+  if (r) {
+    const word = (side: "A" | "B") => (r.winner === "TIE" ? "Tied" : r.winner === side ? "Won" : "Lost");
+    rows.push({ key: "final", day: "Final", a: <span className="strong">{word("A")}</span>, b: <span className="strong">{word("B")}</span>,
+      change: null, score: `${score(r.a_score)} – ${score(r.b_score)}`, saved: "" });
+  } else if (now) {
+    rows.push({ key: "now", day: "Now", a: <span className="strong">{pct(now.a_win)}</span>, b: <span className="strong">{pct(now.b_win)}</span>,
+      change: prev == null ? null : now.a_win - prev,
+      score: now.a_score != null && now.b_score != null ? `${score(now.a_score)} – ${score(now.b_score)}` : "", saved: "Latest" });
+  }
+
+  const start = data.start ? Date.parse(data.start) : null;
+  const end = data.end ? Date.parse(data.end) : null;
+  let chart: ReactNode = null;
+  if (start != null && end != null && end > start) {
+    const n = Math.round((end - start) / DAY_MS);
+    const label = (t: number) => new Date(t + NOON_MS).toLocaleDateString("en-US",
+      n > 8 ? { day: "numeric", timeZone: "America/New_York" } : { weekday: "short", timeZone: "America/New_York" });
+    const days = Array.from({ length: n }, (_, i) => ({ t: start + i * DAY_MS, label: label(start + i * DAY_MS) }));
+    const points = data.points.map((p) => ({ t: Date.parse(p.at), v: p.a_win }));
+    if (now) points.push({ t: Math.min(Date.now(), end), v: now.a_win });
+    chart = (
+      <div style={{ padding: "12px 14px 4px" }}>
+        <OddsLine points={points} start={start} end={end} days={days} label={`${aName}'s chance to win through the week`} />
+        <div className="row wrap small muted" style={{ marginTop: 4, gap: 14 }}>
+          <span className="legend"><i style={{ background: SERIES_A }} />{aName}'s chance to win</span>
+          <span>Dashed line: 50%</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <Panel title="Win chance by day" note={note} flush>
+      {chart}
+      <div className="table-wrap">
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Day</th>
+              <th className="n"><span className="legend"><i style={{ background: SERIES_A }} /></span> {aName}</th>
+              <th className="n"><span className="legend"><i style={{ background: SERIES_B }} /></span> {bName}</th>
+              <th className="n">Change</th>
+              <th className="n hide-sm">Score then</th>
+              <th className="hide-sm">Saved</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.key}>
+                <td>{row.day}</td>
+                <td className="n">{row.a}</td>
+                <td className="n">{row.b}</td>
+                <td className="n">{row.change == null ? <span className="faint">–</span> : <Delta value={row.change * 100} digits={0} suffix="%" />}</td>
+                <td className="n hide-sm muted">{row.score}</td>
+                <td className="hide-sm small muted">{row.saved}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+function SimView({ r, exclude, onToggle, busy, extra }: {
+  r: SimResult; exclude: string[]; onToggle: (pid: string) => void; busy: boolean; extra?: ReactNode;
+}) {
   const [ta, tb] = r.teams;
   const isPoints = r.scoring === "points";
   const accrued = r.is_current && isPoints && (ta.accrued || tb.accrued);
@@ -214,6 +351,8 @@ function SimView({ r, exclude, onToggle, busy }: { r: SimResult; exclude: string
         {accrued ? <Kpi k="Already scored" v={`${fmt0(ta.accrued)} – ${fmt0(tb.accrued)}`} /> : null}
         <Kpi k={<Term t="tie" />} v={pct(r.tie_prob, 1)} s={`${r.sims.toLocaleString()} simulations`} />
       </Kpis>
+
+      {extra}
 
       <div className="grid cols-2" style={{ alignItems: "start" }}>
         <Panel title={isPoints ? "Score distribution" : "Production distribution (fantasy-point scale)"}>

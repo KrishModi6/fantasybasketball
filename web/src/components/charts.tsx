@@ -116,6 +116,59 @@ export function Distribution({ bins, series, height = 150, label }: {
   );
 }
 
+const GAP_MS = 36 * 3600_000; // readings further apart than this aren't joined: nothing is known in between
+
+/**
+ * A chance (0 to 1) over a stretch of time: a dot for each reading, joined by a line, on columns for each day.
+ * Dots are zero-length round-capped strokes, so they stay round however the chart is stretched.
+ */
+export function OddsLine({ points, start, end, days, color = SERIES_A, height = 120, label }: {
+  points: { t: number; v: number }[]; // epoch ms, chance
+  start: number;
+  end: number;
+  days: { t: number; label: string }[]; // each day's start
+  color?: string;
+  height?: number;
+  label: string;
+}) {
+  const W = 600;
+  const span = end - start || 1;
+  const x = (t: number) => (Math.max(0, Math.min(1, (t - start) / span)) * W).toFixed(1);
+  const y = (v: number) => (4 + (1 - Math.max(0, Math.min(1, v))) * (height - 8)).toFixed(1);
+  const sorted = [...points].sort((p, q) => p.t - q.t);
+  const line = sorted.map((p, i) => `${i && p.t - sorted[i - 1]!.t <= GAP_MS ? "L" : "M"}${x(p.t)},${y(p.v)}`).join(" ");
+  const nextDay = (i: number) => days[i + 1]?.t ?? end;
+  return (
+    <div className="row" style={{ alignItems: "stretch", gap: 6 }}>
+      <div className="tiny muted num" aria-hidden="true" style={{ position: "relative", width: 30, flex: "none" }}>
+        <span style={{ position: "absolute", right: 0, top: 0 }}>100%</span>
+        <span style={{ position: "absolute", right: 0, top: "50%", transform: "translateY(-50%)" }}>50%</span>
+        <span style={{ position: "absolute", right: 0, bottom: 0 }}>0%</span>
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <svg viewBox={`0 0 ${W} ${height}`} width="100%" height={height} preserveAspectRatio="none" role="img" aria-label={label} style={{ display: "block" }}>
+          {days.map((d, i) => i > 0 && (
+            <line key={d.t} x1={x(d.t)} x2={x(d.t)} y1="0" y2={height} stroke="var(--grid)" vectorEffect="non-scaling-stroke" />
+          ))}
+          {[0.25, 0.75].map((f) => (
+            <line key={f} x1="0" x2={W} y1={y(f)} y2={y(f)} stroke="var(--grid)" vectorEffect="non-scaling-stroke" />
+          ))}
+          <line x1="0" x2={W} y1={y(0.5)} y2={y(0.5)} stroke="var(--muted)" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+          {line && <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />}
+          {sorted.map((p) => (
+            <path key={p.t} d={`M${x(p.t)},${y(p.v)} l0,0`} stroke={color} strokeWidth="6" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+          ))}
+        </svg>
+        <div className="tiny muted" aria-hidden="true" style={{ position: "relative", height: 16, marginTop: 3 }}>
+          {days.map((d, i) => (
+            <span key={d.t} style={{ position: "absolute", left: `${((d.t + nextDay(i)) / 2 - start) / span * 100}%`, transform: "translateX(-50%)" }}>{d.label}</span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Winning-margin histogram: bins where team A wins in the A colour, B wins in the B colour. */
 export function MarginChart({ bins, hist, height = 90, label }: { bins: number[]; hist: number[]; height?: number; label: string }) {
   const W = 600;

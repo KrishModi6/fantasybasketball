@@ -517,6 +517,31 @@ export interface WeekResult {
   consolation: boolean;
 }
 
+/** One saved reading of a matchup's odds, from team A's side (A is the first team asked for). */
+export interface OddsPoint {
+  at: string;
+  period: number;
+  a_win: number;
+  b_win: number;
+  tie: number;
+  a_score: number;
+  b_score: number;
+}
+
+/** GET /matchups/odds: the odds saved at each refresh, and the odds going into each day played so far. */
+export interface OddsHistory {
+  matchup_period: number;
+  team_a: number;
+  team_b: number;
+  scoring: string;
+  scheduled: boolean; // false when the two teams don't meet that week
+  start: string | null; // midnight (US Eastern) of the week's first day
+  end: string | null; // ...and after its last
+  points: OddsPoint[];
+  days: { period: number; date: string | null; odds: OddsPoint | null }[];
+  result: { a_score: number; b_score: number; winner: "A" | "B" | "TIE" } | null;
+}
+
 export interface WeekMatchup {
   home_id: number;
   away_id: number;
