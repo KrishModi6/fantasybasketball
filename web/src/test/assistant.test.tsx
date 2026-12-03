@@ -6,12 +6,14 @@ import { ApiError } from "../lib/api";
 import AssistantPage from "../pages/AssistantPage";
 
 const request = vi.hoisted(() => vi.fn());
+const account = vi.hoisted(() => ({ id: "test-user" }));
+vi.mock("../lib/auth", () => ({ useAuth: () => ({ user: account }) }));
 vi.mock("../lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/api")>(),
   api: request,
 }));
 vi.mock("../lib/queries", () => ({
-  useAiStatus: () => ({ data: { enabled: true, mode: "proxy", shared: true, presets: [] } }),
+  useAiStatus: () => ({ data: { enabled: true, mode: "proxy", shared: true, presets: ["matchup", "waivers", "recap"] } }),
 }));
 vi.mock("../components/Layout", () => ({
   useLeagueCtx: () => ({ league: { id: "assistant-test" }, myTeamId: 1, teamName: () => "My Team" }),
@@ -21,10 +23,10 @@ const target = { kind: "target", team_id: 2, partner_id: 3, players: ["17"], cou
 const shop = { kind: "shop", team_id: 2, partner_id: null, players: ["9"], counts: [1, 3] };
 const answer = (text: string, id = "resp_1") => ({ answer: text, response_id: id, tools_used: [], seconds: 1 });
 
-function show() {
+function show(search = "?ask=Explain+this+target") {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={[{ pathname: "/assistant", search: "?ask=Explain+this+target", state: { tradeContext: target } }]}>
+      <MemoryRouter initialEntries={[{ pathname: "/assistant", search, state: { tradeContext: target } }]}>
         <Link to="/assistant?ask=Explain+this+shop" state={{ tradeContext: shop }}>Next trade search</Link>
         <AssistantPage />
       </MemoryRouter>
@@ -35,6 +37,9 @@ function show() {
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  localStorage.clear();
+  delete window.courtside;
+  account.id = "test-user";
   request.mockReset();
 });
 
@@ -69,4 +74,111 @@ it("places the engine's hold decision before the answer about a costly trade", a
   show();
   expect(await screen.findByText("Hold your roster.")).toBeInTheDocument();
   expect(screen.getByText(/7 packages weakened your lineup/)).toBeInTheDocument();
+});
+
+it("starts a quick question with fresh context and keeps the shortcuts available in a conversation", async () => {
+  request.mockResolvedValueOnce(answer("Matchup plan")).mockResolvedValueOnce(answer("Waiver plan", "resp_2"));
+  show("");
+  fireEvent.click(screen.getByRole("button", { name: "Matchup game plan" }));
+  await screen.findByText("Matchup plan");
+  const toggle = screen.getByRole("button", { name: "Quick questions" });
+  fireEvent.click(toggle);
+  const matchup = screen.getByRole("button", { name: "Matchup game plan" });
+  expect(matchup).toHaveFocus();
+  fireEvent.keyDown(matchup, { key: "Escape" });
+  expect(toggle).toHaveFocus();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Waiver pickups" }));
+  await screen.findByText("Waiver plan");
+  expect(request.mock.calls.map(([, args]) => args.body)).toEqual([
+    { preset: "matchup", previous_response_id: null },
+    { preset: "waivers", previous_response_id: null },
+  ]);
+});
+
+it("keeps the key form in the settings dialog and restores focus on close", () => {
+  show("");
+  expect(screen.queryByLabelText("OpenAI API key")).not.toBeInTheDocument();
+  const settings = screen.getByRole("button", { name: "Settings" });
+  settings.focus();
+  fireEvent.click(settings);
+  expect(screen.getByRole("dialog", { name: "Assistant settings" })).toBeVisible();
+  expect(screen.getByLabelText("OpenAI API key")).toHaveFocus();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(settings).toHaveFocus();
+});
+
+it("saves conversations across reloads and resumes the selected chat's context", async () => {
+  request.mockResolvedValueOnce(answer("Matchup answer", "resp_matchup"))
+    .mockResolvedValueOnce(answer("Waiver answer", "resp_waivers"))
+    .mockResolvedValueOnce(answer("Contextual answer", "resp_follow_up"));
+  const first = show("");
+  fireEvent.click(screen.getByRole("button", { name: "Matchup game plan" }));
+  await screen.findByText("Matchup answer");
+  fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Waiver pickups" }));
+  await screen.findByText("Waiver answer");
+  first.unmount();
+
+  show("");
+  expect(screen.getByText("Waiver answer")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Matchup game plan/ }));
+  expect(screen.getByText("Matchup answer")).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("textbox", { name: "Question" }), { target: { value: "Which starter matters most?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  await screen.findByText("Contextual answer");
+  expect(request.mock.calls[2]![1].body.previous_response_id).toBe("resp_matchup");
+});
+
+it("keeps history private to the signed-in account and supports deleting an individual chat", async () => {
+  request.mockResolvedValueOnce(answer("First account answer"));
+  const first = show("");
+  fireEvent.click(screen.getByRole("button", { name: "Matchup game plan" }));
+  await screen.findByText("First account answer");
+  first.unmount();
+
+  account.id = "other-account";
+  const second = show("");
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  expect(screen.getByText("No conversations yet.")).toBeInTheDocument();
+  expect(screen.queryByText("First account answer")).not.toBeInTheDocument();
+  second.unmount();
+
+  account.id = "test-user";
+  const third = show("");
+  fireEvent.click(screen.getByRole("button", { name: "History" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete conversation Matchup game plan" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  expect(screen.getByText("No conversations yet.")).toBeInTheDocument();
+  third.unmount();
+  show("");
+  expect(screen.queryByText("First account answer")).not.toBeInTheDocument();
+});
+
+it("keeps the previous desktop conversation on first use", () => {
+  window.courtside = { local: true };
+  sessionStorage.setItem("cs.ai.assistant-test", JSON.stringify([
+    { id: 1, prompt: "My trade question", answer: "Previous desktop answer", responseId: "resp_desktop" },
+  ]));
+  const migrated = show("");
+  expect(screen.getByText("Previous desktop answer")).toBeInTheDocument();
+  migrated.unmount();
+  sessionStorage.clear();
+  show("");
+  expect(screen.getByText("Previous desktop answer")).toBeInTheDocument();
+});
+
+it("continues a trade answer with its own response ID when using a suggested follow-up", async () => {
+  request.mockResolvedValueOnce({
+    ...answer("Keep your roster.", "resp_trade"),
+    trade_advice: { action: "hold", reason: "Every qualifying package weakens your team." },
+  }).mockResolvedValueOnce(answer("A better trade needs a positive projection."));
+  show();
+  fireEvent.click(await screen.findByRole("button", { name: "What would make this trade worth it?" }));
+  await screen.findByText("A better trade needs a positive projection.");
+  expect(request.mock.calls[1]![1].body).toEqual({
+    prompt: "What would make this trade worth it?", previous_response_id: "resp_trade",
+  });
 });
