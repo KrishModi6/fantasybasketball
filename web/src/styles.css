@@ -1103,6 +1103,44 @@ table.data th button.sort:focus-visible {
 }
 
 /* ---------- small charts ---------- */
+.odds-chart-plot {
+  position: relative;
+}
+.odds-chart-plot > svg {
+  display: block;
+  cursor: crosshair;
+}
+.odds-chart-tip {
+  --odds-tip-width: min(232px, 100%);
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 3px;
+  width: var(--odds-tip-width);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  pointer-events: none;
+}
+.odds-chart-tip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.odds-chart-tip-row .legend {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.odds-chart-tip-row .num {
+  flex: none;
+}
+.odds-chart-tip-row .legend i {
+  flex: none;
+}
 .bar {
   position: relative;
   height: 6px;

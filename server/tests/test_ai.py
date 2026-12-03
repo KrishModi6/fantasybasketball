@@ -162,6 +162,7 @@ def test_long_tool_result_keeps_whole_rows_and_valid_json():
     ("injuries", ["team_roster", "waiver_recommendations"], "roster"),
     ("outlook", ["team_roster", "waiver_recommendations"], "playoff_odds"),
     ("recap", ["league_overview"], "teams"),
+    ("rankings_recap", ["league_overview"], "teams"),
 ])
 def test_quick_questions_receive_actual_engine_evidence_before_the_model(analysis, preset, names, key):
     from app.services.ai import PRESETS

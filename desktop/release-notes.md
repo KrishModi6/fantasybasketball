@@ -1,6 +1,11 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.2.0
+## What's new in 7.2.1
+
+- **The original Assistant quick questions are back.** Choose **Review completed trades** for lineup impact, votes, and rulings, or **Power rankings blurbs** for a line of friendly trash talk about every team. **Rankings recap** gives you the straight rundown, and suggested follow-ups are still available in your chats.
+- **See the details behind each win-chance point.** Hover or tap a point in **Matchups** to see when it was recorded, both teams' win odds, and the score. You can also focus the chart and use the arrow keys.
+
+## In 7.2.0
 
 - **The Assistant matches Courtside.** Light and dark themes carry through the conversation, with easier access to quick questions, settings, and the calculations behind each answer.
 - **Pick up a conversation later.** Open **History** to resume or delete a chat. Courtside keeps your 20 most recent conversations for each league on this device.
