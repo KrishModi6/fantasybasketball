@@ -72,6 +72,11 @@ export function syncFailedText(error: string | null | undefined, retryAt?: strin
   return retryAt ? `${text} Courtside will try again ${untilTime(retryAt, now)}.` : text;
 }
 
+/** "Mon 9:40 PM", in the viewer's time zone. */
+export function dayTime(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" });
+}
+
 export function shortDate(iso: string | null | undefined, withDay = false): string {
   if (!iso) return "";
   const d = new Date(iso.length === 10 ? `${iso}T12:00:00` : iso);

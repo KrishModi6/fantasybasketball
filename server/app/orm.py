@@ -124,6 +124,25 @@ class ProjectionHistory(Base):
     injury_status: Mapped[str] = mapped_column(String(20), default="ACTIVE")
 
 
+class MatchupOdds(Base):
+    """A matchup's win odds as the simulator gave them at one refresh (services/odds.py), so the Matchups page
+    can show how they moved through the week."""
+    __tablename__ = "matchup_odds"
+    __table_args__ = (Index("ix_matchup_odds_week", "league_id", "season", "matchup_period"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    league_id: Mapped[str] = mapped_column(ForeignKey("leagues.id", ondelete="CASCADE"))
+    season: Mapped[int] = mapped_column(Integer)
+    matchup_period: Mapped[int] = mapped_column(Integer)
+    period: Mapped[int] = mapped_column(Integer)  # the scoring day it was recorded on
+    home_id: Mapped[int] = mapped_column(Integer)
+    away_id: Mapped[int] = mapped_column(Integer)
+    home_win: Mapped[float] = mapped_column(Float)
+    tie: Mapped[float] = mapped_column(Float, default=0.0)
+    home_score: Mapped[float] = mapped_column(Float, default=0.0)  # scored so far, as ESPN had it then
+    away_score: Mapped[float] = mapped_column(Float, default=0.0)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class PlayerOverrideRow(Base):
     __tablename__ = "player_overrides"
     __table_args__ = (UniqueConstraint("league_id", "player_id"),)

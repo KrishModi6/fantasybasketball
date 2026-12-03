@@ -1,7 +1,7 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WeekResults, weekLabel } from "../pages/MatchupsPage";
-import type { WeekResult } from "../lib/types";
+import { OddsByDay, WeekResults, weekLabel } from "../pages/MatchupsPage";
+import type { OddsHistory, OddsPoint, WeekResult } from "../lib/types";
 
 vi.mock("../components/Layout", () => ({ useLeagueCtx: () => ({}) }));
 afterEach(cleanup);
@@ -39,5 +39,76 @@ describe("past weeks on the Matchups page", () => {
     rerender(<WeekResults title="Week 4 results" points={false} myTeamId={1} rows={[row({ home_score: 4, away_score: 4, winner: "TIE" })]} />);
     expect(screen.getByText("You tied Team Tacos, 4 to 4.")).toBeInTheDocument();
     expect(screen.getByText("Tie")).toBeInTheDocument();
+  });
+});
+
+const point = (at: string, a_win: number, a_score = 0, b_score = 0): OddsPoint => ({
+  at, period: 1, a_win, b_win: 1 - a_win, tie: 0, a_score, b_score,
+});
+
+// Week 1 runs from opening night, Tue Oct 20, to Sun Oct 26 (US Eastern): odds saved going into its first two
+// days, nothing for the third.
+const history = (over: Partial<OddsHistory> = {}): OddsHistory => {
+  const mon = point("2026-10-20T13:00:00+00:00", 0.55);
+  const tue = point("2026-10-21T03:30:00+00:00", 0.63, 210.5, 150);
+  return {
+    matchup_period: 1, team_a: 1, team_b: 2, scoring: "points", scheduled: true,
+    start: "2026-10-20T00:00:00-04:00", end: "2026-10-27T00:00:00-04:00",
+    points: [mon, tue],
+    days: [
+      { period: 1, date: "2026-10-20", odds: mon },
+      { period: 2, date: "2026-10-21", odds: tue },
+      { period: 3, date: "2026-10-22", odds: null },
+    ],
+    result: null,
+    ...over,
+  };
+};
+
+describe("win chance by day", () => {
+  it("shows the odds going into each day and how much they moved", () => {
+    render(<OddsByDay data={history()} aName="skibdi bap bap" bName="Team Tacos" />);
+    const mon = screen.getByText("Tue, Oct 20").closest("tr")!;
+    expect(within(mon).getByText("55%")).toBeInTheDocument();
+    expect(within(mon).getByText("45%")).toBeInTheDocument();
+    const tue = screen.getByText("Wed, Oct 21").closest("tr")!;
+    expect(within(tue).getByText("63%")).toBeInTheDocument();
+    expect(within(tue).getByText("+8%")).toHaveClass("pos");
+    expect(within(tue).getByText("210.5 – 150.0")).toBeInTheDocument();
+    expect(within(screen.getByText("Thu, Oct 22").closest("tr")!).getByText("Not refreshed")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "skibdi bap bap's chance to win through the week" })).toBeInTheDocument();
+  });
+
+  it("ends a finished week with its result", () => {
+    render(<OddsByDay data={history({ result: { a_score: 1167, b_score: 1237, winner: "B" } })} aName="Me" bName="Them" />);
+    const final = screen.getByText("Final").closest("tr")!;
+    expect(within(final).getByText("Lost")).toBeInTheDocument();
+    expect(within(final).getByText("Won")).toBeInTheDocument();
+    expect(within(final).getByText("1,167.0 – 1,237.0")).toBeInTheDocument();
+  });
+
+  it("ends a week in progress with the live simulation", () => {
+    render(<OddsByDay data={history()} aName="Me" bName="Them" now={{ a_win: 0.58, b_win: 0.42, a_score: 400, b_score: 380 }} />);
+    const now = screen.getByText("Now").closest("tr")!;
+    expect(within(now).getByText("58%")).toBeInTheDocument();
+    expect(within(now).getByText("−5%")).toHaveClass("neg"); // from Tuesday's 63%
+    expect(within(now).getByText("400.0 – 380.0")).toBeInTheDocument();
+  });
+
+  it("explains a week with nothing saved, and stays out of the way for teams that don't meet", () => {
+    const { container, rerender } = render(<OddsByDay data={history({ points: [], days: history().days.map((d) => ({ ...d, odds: null })) })} aName="Me" bName="Them" />);
+    expect(screen.getByText("No odds saved for this week")).toBeInTheDocument();
+    rerender(<OddsByDay data={history({ scheduled: false, points: [], days: [] })} aName="Me" bName="Them" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("can be picked from a finished week's results", () => {
+    const onSelect = vi.fn();
+    const other = row({ home_id: 3, away_id: 4, home_name: "Bench Mob", away_name: "Paint Kings" });
+    render(<WeekResults title="Week 1 results" points myTeamId={1} rows={[row({}), other]} selected={[1, 2]} onSelect={onSelect} />);
+    expect(screen.getByText(/Select a row to see how its odds moved/)).toBeInTheDocument();
+    expect(screen.getByText("Hoop Dreams (you)").closest("tr")).toHaveClass("mine", "selected");
+    fireEvent.click(screen.getByText("Bench Mob"));
+    expect(onSelect).toHaveBeenCalledWith(other);
   });
 });

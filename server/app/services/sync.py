@@ -24,6 +24,7 @@ from ..realtime import hub
 from ..security import decrypt_json
 from .analysis import invalidate, latest_snapshot_row, models, pack_snapshot, unpack_snapshot
 from .board import MOVE_SOURCES, describe_move, refresh_board, roster_moves
+from .odds import record_odds
 from .rulings_share import pull_if_due
 
 log = logging.getLogger(__name__)
@@ -159,6 +160,12 @@ def _store(db, league: League, snap: LeagueSnapshot, reason: str) -> None:
         refresh_board(db, league)
     except Exception:  # noqa: BLE001 - a stale board must never fail the refresh itself
         log.exception("board refresh failed for %s", league_id)
+        db.rollback()
+    # Saved before the refresh is marked done, so a page that reloads on the new sync time sees them.
+    try:
+        record_odds(db, league)
+    except Exception:  # noqa: BLE001 - a missed point on the odds chart must never fail the refresh
+        log.exception("saving matchup odds failed for %s", league_id)
         db.rollback()
     league.last_synced_at = datetime.now(timezone.utc)
     league.last_sync_status = "ok"
