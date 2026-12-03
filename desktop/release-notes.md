@@ -1,6 +1,12 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.1.0
+## What's new in 7.2.0
+
+- **The Assistant matches Courtside.** Light and dark themes carry through the conversation, with easier access to quick questions, settings, and the calculations behind each answer.
+- **Pick up a conversation later.** Open **History** to resume or delete a chat. Courtside keeps your 20 most recent conversations for each league on this device.
+- **Follow up with one click.** Ask which lineup decision matters most, what a fair counteroffer might look like, or which waiver pickup helps long term. The Assistant carries the current answer into the follow-up.
+
+## In 7.1.0
 
 - **Hold when every offer makes your lineup worse.** Target, Shop, and suggested trades require a projected gain for your team and protect your lineup on the season-average estimate. An empty target search explains when packages cleared the partner's threshold but weakened your team.
 - **An assistant that gives you a next move.** Trade answers show a grounded hold, revise, or send decision. They use the actual eligible packages and explain what each team gives up.
