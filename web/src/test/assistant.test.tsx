@@ -13,7 +13,9 @@ vi.mock("../lib/api", async (importOriginal) => ({
   api: request,
 }));
 vi.mock("../lib/queries", () => ({
-  useAiStatus: () => ({ data: { enabled: true, mode: "proxy", shared: true, presets: ["matchup", "waivers", "recap"] } }),
+  useAiStatus: () => ({ data: { enabled: true, mode: "proxy", shared: true, presets: [
+    "matchup", "waivers", "trades", "injuries", "outlook", "trade_review", "recap", "rankings_recap",
+  ] } }),
 }));
 vi.mock("../components/Layout", () => ({
   useLeagueCtx: () => ({ league: { id: "assistant-test" }, myTeamId: 1, teamName: () => "My Team" }),
@@ -107,6 +109,25 @@ it("keeps the key form in the settings dialog and restores focus on close", () =
   fireEvent.keyDown(window, { key: "Escape" });
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(settings).toHaveFocus();
+});
+
+it("exposes the original shortcuts and sends the two rankings options as distinct questions", async () => {
+  request.mockResolvedValueOnce(answer("Friendly league banter")).mockResolvedValueOnce(answer("Factual rankings recap", "resp_2"));
+  show("");
+  for (const name of ["Waiver pickups", "Matchup game plan", "Review completed trades", "Trade ideas", "Injury check", "Season outlook"]) {
+    expect(screen.getByRole("button", { name })).toBeVisible();
+  }
+  const blurbs = screen.getByRole("button", { name: "Power rankings blurbs" });
+  expect(blurbs).toHaveAccessibleDescription(/friendly trash talk for every team/);
+  fireEvent.click(blurbs);
+  await screen.findByText("Friendly league banter");
+  fireEvent.click(screen.getByRole("button", { name: "Quick questions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Rankings recap" }));
+  await screen.findByText("Factual rankings recap");
+  expect(request.mock.calls.map(([, args]) => args.body)).toEqual([
+    { preset: "recap", previous_response_id: null },
+    { preset: "rankings_recap", previous_response_id: null },
+  ]);
 });
 
 it("saves conversations across reloads and resumes the selected chat's context", async () => {

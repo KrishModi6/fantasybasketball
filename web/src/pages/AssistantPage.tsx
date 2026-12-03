@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Activity, ArrowRight, ArrowUp, ArrowUpRight, AudioLines, ClipboardCheck, Copy, Crosshair, History, LayoutGrid, LoaderCircle, Plus, RotateCcw, Settings2, ShieldCheck, Trash2, Trophy } from "lucide-react";
+import { Activity, ArrowRight, ArrowUp, ArrowUpRight, AudioLines, ClipboardCheck, Copy, Crosshair, History, LayoutGrid, LoaderCircle, MessageCircle, Plus, RotateCcw, Settings2, ShieldCheck, Trash2, Trophy } from "lucide-react";
 import { useLeagueCtx } from "../components/Layout";
 import { Markdown } from "../components/Markdown";
 import { Dialog, ErrorBox, Notice, Tag } from "../components/ui";
@@ -17,13 +17,14 @@ import type { AiAnswer, AiStatus, AssistantTradeContext } from "../lib/types";
 import "./AssistantPage.css";
 
 const PRESETS = [
-  { key: "matchup", title: "Matchup game plan", desc: "Win odds and dated start-or-bench decisions.", icon: Crosshair, team: true, featured: true },
-  { key: "waivers", title: "Waiver pickups", desc: "Who to add, who to drop, and what it gains you.", icon: Plus, team: true, featured: true },
-  { key: "trades", title: "Trade ideas", desc: "Deals that improve your lineup and hold up for both sides.", icon: ArrowRight, team: true, featured: true },
-  { key: "injuries", title: "Injury check", desc: "Missed games and roster moves.", icon: Activity, team: true },
-  { key: "outlook", title: "Season outlook", desc: "Playoff odds and your next move.", icon: Trophy, team: true },
-  { key: "trade_review", title: "Completed trades", desc: "Results, votes, and rulings.", icon: ClipboardCheck },
-  { key: "recap", title: "Rankings recap", desc: "A quick read on every team.", icon: AudioLines },
+  { key: "matchup", title: "Matchup game plan", desc: "Your win probability, the players who swing it, and moves that raise your odds.", icon: Crosshair, team: true, featured: true },
+  { key: "waivers", title: "Waiver pickups", desc: "Best adds for the rest of the season and streams for this week, with who to drop.", icon: Plus, team: true, featured: true },
+  { key: "trades", title: "Trade ideas", desc: "Get a send, counter, or hold decision based on both lineups.", icon: ArrowRight, team: true, featured: true },
+  { key: "injuries", title: "Injury check", desc: "Who's hurt, expected games missed, and which waiver moves are worth making.", icon: Activity, team: true },
+  { key: "outlook", title: "Season outlook", desc: "Playoff and title odds, strengths and weaknesses, and the single best move.", icon: Trophy, team: true },
+  { key: "trade_review", title: "Review completed trades", desc: "Lineup impact, league votes and admin rulings from completed trades.", icon: ClipboardCheck },
+  { key: "recap", title: "Power rankings blurbs", desc: "A line of friendly trash talk for every team, built on the rankings.", icon: MessageCircle },
+  { key: "rankings_recap", title: "Rankings recap", desc: "A quick read on every team's record and playoff outlook.", icon: AudioLines },
 ];
 
 const TRADE_ACTION = {
