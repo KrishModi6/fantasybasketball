@@ -117,12 +117,19 @@ function RosterPicker({ title, label, teamId, picked, onToggle, onTeam, others, 
   const { league, teams, myTeamId } = useLeagueCtx();
   const { data, isLoading, error } = useTeam(league.id, teamId);
   const sorting = useSort<"fp_pg" | "ros_value">();
+  const included = data?.roster.filter(p => picked.includes(p.id)) ?? [];
   return (
-    <Panel title={title} flush actions={
+    <Panel title={title} flush className="trade-picker" actions={
       <select className="select" value={teamId ?? ""} onChange={(e) => onTeam(Number(e.target.value))} aria-label={label}>
         {teams.map((t) => <option key={t.id} value={t.id} disabled={others.includes(t.id)}>{t.name}{t.id === myTeamId ? " (you)" : ""}</option>)}
       </select>
     }>
+      <div className="package-line" aria-live="polite">
+        <span>{included.map(p => p.name).join(" + ") || "Select players below"}</span>
+        {!!included.length && <strong title="Sum of rest-of-season values before lineup adjustments">
+          {fmt0(included.reduce((sum, p) => sum + p.ros_value, 0))} ROS
+        </strong>}
+      </div>
       {isLoading && <div style={{ padding: 10 }}><LoadingBlock rows={6} /></div>}
       {error && <ErrorBox error={error} />}
       {data && (

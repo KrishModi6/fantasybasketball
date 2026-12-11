@@ -17,7 +17,7 @@ export default function RankingsPage() {
     <>
       <PageHead
         title="Power rankings"
-        desc="Ranked by power score: this season's record counts for the share of the regular season already played, and the projected all-play win rate (each team against every other team in every remaining week, with optimal daily lineups) counts for the rest. In week 1 it's all projection; halfway it's half each. Records and odds from 5,000 simulations of the actual schedule and playoff bracket. Select a row for the breakdown."
+        desc="Power combines results so far with projected wins against the field. Playoff and title odds come from 5,000 simulations of your schedule and bracket."
       />
       {error && <ErrorBox error={error} />}
       {isLoading && <LoadingBlock rows={12} />}

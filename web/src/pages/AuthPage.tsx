@@ -1,3 +1,4 @@
+import { Hardwood } from "../components/Identity";
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { AppMenuButton, BrandMark, ThemeToggle } from "../components/Layout";
@@ -96,10 +97,11 @@ export function AuthPage() {
     <div className="standalone">
       <StandaloneTop />
       <main className="center">
+        <Hardwood />
         <div className="auth-box">
           <div className="intro">
             <h1>Sign in to Courtside</h1>
-            <p>Projections, power rankings, matchup simulation and trade analysis for your fantasy basketball league.</p>
+            <p>Manage your roster, simulate matchups and test trades.</p>
           </div>
           <AuthForm onDone={() => nav(from, { replace: true })} />
           {showServer ? <ServerSetting /> : (

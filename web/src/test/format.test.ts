@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  count, fmt1, luckNote, pct, projRecord, projRecordNote, record, signed, signedPct, syncFailedText, syncLabel, untilTime,
+  count, relTime, fmt1, luckNote, pct, projRecord, projRecordNote, record, signed, signedPct, syncFailedText, syncLabel, untilTime,
 } from "../lib/format";
 
 describe("refresh status", () => {
@@ -12,6 +12,11 @@ describe("refresh status", () => {
     expect(syncLabel("error", inMin(-90), null, now)).toBe("Couldn't refresh");
     expect(syncLabel("running", inMin(-90), inMin(4), now)).toBe("Refreshing");
     expect(syncLabel("ok", new Date(Date.now() - 20 * 60_000).toISOString())).toBe("Synced 20m ago");
+  });
+  it("handles UTC activity rows returned without an offset by SQLite", () => {
+    const at = new Date(Date.now() - 1200_000).toISOString();
+    expect(relTime(at.slice(0, -1))).toBe("20m ago");
+    expect(relTime(at)).toBe("20m ago");
   });
   it("counts down to the retry", () => {
     expect(untilTime(inMin(5), now)).toBe("in 5 min");

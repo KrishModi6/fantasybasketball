@@ -39,9 +39,14 @@ export const powerMix = (t: { wins: number; losses: number; ties: number; record
     ? `${pct(t.record_weight)} this season's record (${record(t.wins, t.losses, t.ties)}), ${pct(1 - t.record_weight)} projected all-play (${pct(t.projected_allplay)})`
     : `All projection so far: ${pct(t.projected_allplay)} projected all-play win rate`;
 
+// SQLite activity rows and trade posts are UTC but arrive without an offset.
+export function serverTime(iso: string) {
+  return Date.parse(iso.replace(/(T[\d:.]+)$/, "$1Z"));
+}
+
 export function relTime(iso: string | null | undefined): string {
   if (!iso) return "never";
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  const s = (Date.now() - serverTime(iso)) / 1000;
   if (s < 45) return "just now";
   if (s < 3600) return `${Math.round(s / 60)}m ago`;
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;

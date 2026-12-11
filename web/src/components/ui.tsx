@@ -250,7 +250,16 @@ export function Dialog({ title, onClose, children, className = "" }: {
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     ref.current?.querySelector<HTMLElement>("input,select,textarea,button")?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      if (e.key !== "Tab" || !ref.current) return;
+      const controls = [...ref.current.querySelectorAll<HTMLElement>("a[href], input:enabled, select:enabled, textarea:enabled, button:enabled, [tabindex='0']")];
+      const first = controls[0], last = controls.at(-1);
+      if (first && last && document.activeElement === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);

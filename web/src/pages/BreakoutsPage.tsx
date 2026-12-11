@@ -72,7 +72,7 @@ export default function BreakoutsPage() {
             <Empty title="No candidates here">Nobody in this list played {def.min_prior_games} games last season.</Empty>
           ) : (
             <Panel flush>
-              <div className="table-wrap" style={{ maxHeight: "calc(100vh - 330px)", overflowY: "auto" }}>
+              <div className="table-wrap" style={{ maxHeight: "max(320px, calc(100dvh - 420px))", overflowY: "auto" }}>
                 <table className="data">
                   <thead>
                     <tr>
@@ -96,7 +96,7 @@ export default function BreakoutsPage() {
                         <td className="n muted">{p.rank}</td>
                         <td>
                           <PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)}
-                            sub={p.on_waivers ? "waivers" : undefined} />
+                            sub={p.fantasy_team_id == null && p.on_waivers ? "waivers" : undefined} />
                           {p.on_pace && <> <Tag tone="up">on pace</Tag></>}
                         </td>
                         <td className="hide-sm muted">{p.pro_team}</td>

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { X } from "lucide-react";
+import { Bookmark, X } from "lucide-react";
+import { useWatchlist } from "../lib/watchlist";
 import { Link } from "react-router-dom";
 import { askPath } from "../lib/ai";
 import { api } from "../lib/api";
@@ -35,7 +36,7 @@ export function PlayerDrawer({ playerId, onClose }: { playerId: string; onClose:
       <div className="scrim" onClick={onClose} />
       <aside className="drawer" role="dialog" aria-modal="true" aria-label={p?.name ?? "Player"} tabIndex={-1} ref={ref}>
         {isLoading && <div className="drawer-body"><LoadingBlock rows={10} /></div>}
-        {error && <div className="drawer-body"><ErrorBox error={error} /></div>}
+        {error && <div className="drawer-body"><ErrorBox error={error} /><button className="btn" onClick={onClose}>Close</button></div>}
         {p && <PlayerBody p={p} onClose={onClose} />}
       </aside>
     </>
@@ -44,11 +45,13 @@ export function PlayerDrawer({ playerId, onClose }: { playerId: string; onClose:
 
 function PlayerBody({ p, onClose }: { p: PlayerDetail; onClose: () => void }) {
   const { teamName, league, myTeamId } = useLeagueCtx();
+  const watch = useWatchlist();
+  const saved = watch?.saved.find(entry => entry.id === p.id);
   const ai = useAiStatus();
   const isPoints = league.settings?.scoring.kind !== "categories";
   const maxEx = Math.max(...p.explanation.map((e) => Math.abs(e.fp_pg)), 0.5);
   const last = [...p.game_log].reverse().slice(-15);
-  const owner = p.fantasy_team_id ? teamName(p.fantasy_team_id) : p.on_waivers ? "Waivers" : "Free agent";
+  const owner = p.fantasy_team_id != null ? teamName(p.fantasy_team_id) : p.on_waivers ? "Waivers" : "Free agent";
   const question = p.fantasy_team_id == null
     ? `Should I pick up ${p.name}? Who would I drop, and how many points per week would it add?`
     : p.fantasy_team_id === myTeamId
@@ -64,7 +67,13 @@ function PlayerBody({ p, onClose }: { p: PlayerDetail; onClose: () => void }) {
             {p.ownership_pct != null ? ` · ${fmt1(p.ownership_pct)}% rostered on ESPN` : ""}
           </div>
         </div>
-        <div className="row">
+        <div className="row wrap">
+          {watch && <button className={`btn icon ${saved ? "is-saved" : ""}`} aria-pressed={!!saved}
+            title={saved ? "Remove from watchlist" : "Save to watchlist"} aria-label="Save to watchlist"
+            onClick={() => {
+              if (!saved) watch.update({ id: p.id, name: p.name, note: "" });
+              else if (!saved.note || window.confirm("Remove this player and delete your note?")) watch.remove(p.id);
+            }}><Bookmark fill={saved ? "currentColor" : "none"} /></button>}
           {p.fantasy_team_id != null && p.fantasy_team_id !== myTeamId && (
             <Link className="btn" to={`/l/${league.id}/trades?tab=target&target=${p.id}&from=${p.fantasy_team_id}`}>What to offer</Link>
           )}
@@ -76,6 +85,12 @@ function PlayerBody({ p, onClose }: { p: PlayerDetail; onClose: () => void }) {
         </div>
       </header>
       <div className="drawer-body">
+        {watch && saved && <div className="stack">
+          <div className="row between"><Link to={`/l/${league.id}/watchlist`}>View watchlist →</Link>
+            <span className="small muted">{watch.temporary ? "Session only" : "Saved on this device"}</span></div>
+          <textarea aria-label="Scouting note" className="input" placeholder="Add a scouting note…" maxLength={2000}
+            value={saved.note} onChange={e => watch.update({ ...saved, note: e.target.value })} />
+        </div>}
         {p.injury_note && <Notice level="warn">{p.injury_note}</Notice>}
         {p.teammates && <TeammateNote t={p.teammates} name={p.name} />}
         <Kpis label="Projection summary">

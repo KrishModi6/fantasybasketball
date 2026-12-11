@@ -40,6 +40,7 @@ export function LeaguesPage() {
         )}
       </header>
       <main className="page-narrow">
+        <header className="page-head"><h1>League management</h1></header>
         <Panel title="Your leagues" flush>
           {isLoading && <div style={{ padding: 10 }}><LoadingBlock rows={3} /></div>}
           {error && <div style={{ padding: 10 }}><ErrorBox error={error} /></div>}

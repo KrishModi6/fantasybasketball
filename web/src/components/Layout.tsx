@@ -1,26 +1,30 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Link, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Cloud, LogOut, Menu, Moon, RefreshCw, Sun } from "lucide-react";
-import { api, isLocalApp } from "../lib/api";
+import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, Moon, RefreshCw, Search, Sun, Volume2, VolumeX, X } from "lucide-react";
+import { api, isLocalApp, serverUrl } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { openAppMenu, openWhatsNew } from "../lib/desktop";
-import { count, pct, record, relTime, shortDate, sourceLabel, syncFailedText, syncLabel } from "../lib/format";
+import { count, initials, relTime, shortDate, sourceLabel, syncFailedText, syncLabel } from "../lib/format";
 import { canGoBack, leagueTabs, rememberPath } from "../lib/nav";
-import { useLeague, useLeagues, useModelCard, useRankings } from "../lib/queries";
+import { useActivity, useLeague, useLeagues, useModelCard } from "../lib/queries";
 import { useAutoRefresh, useLeagueSocket, useLive, useRefreshOnSync } from "../lib/realtime";
 import { useToast } from "../lib/toast";
 import type { League, TeamRef } from "../lib/types";
 import { InviteButton } from "./Invite";
+import { DeskLinks, LeagueSearch, Sections } from "./LeagueNav";
+import { WatchProvider } from "../lib/watchlist";
+import { chime, soundEnabled } from "../lib/sound";
 import { PlayerDrawer } from "./PlayerDrawer";
 import { VersionBadge } from "./VersionBadge";
-import { ErrorBox, LoadingBlock, Notice } from "./ui";
+import { Dialog, ErrorBox, LoadingBlock, Notice } from "./ui";
 
-export function BrandMark({ size = 16 }: { size?: number }) {
+export function BrandMark({ size = 31 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6">
-      <circle cx="12" cy="12" r="9.5" />
-      <path d="M2.5 12h19M12 2.5v19M5.6 5c2.6 2.2 2.6 11.8 0 14M18.4 5c-2.6 2.2-2.6 11.8 0 14" />
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
+      <rect x="1" y="2" width="30" height="28" rx="2" />
+      <path d="M3 2v6a13 13 0 0 0 26 0V2 M11 2v11h10V2 M12 13a4 4 0 0 0 8 0 M12 30a4 4 0 0 1 8 0" />
+      <path d="M14 5h4" />
     </svg>
   );
 }
@@ -116,11 +120,11 @@ function SyncStatus({ league }: { league: League }) {
   const retryAt = s === "error" ? league.sync.retry_at : null;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { // keeps "trying again in 4 min" counting down
-    if (!retryAt) return;
+    if (!league.sync.last_synced_at && !retryAt) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
-  }, [retryAt]);
+  }, [retryAt, league.sync.last_synced_at]);
   const label = syncLabel(s, league.sync.last_synced_at, retryAt, now);
   const title = s === "error"
     ? `${league.sync.error ?? "The last refresh didn't finish."} Showing the data from ${relTime(league.sync.last_synced_at)}.`
@@ -128,10 +132,9 @@ function SyncStatus({ league }: { league: League }) {
   return (
     <div className="sync" title={title}>
       <span className={`dot ${s === "running" ? "run" : s === "error" ? (retryAt ? "warn" : "err") : ""}`} aria-hidden="true" />
-      <span className="hide-sm">{sourceLabel[league.source]} · </span>
-      <span className="hide-sm">{label}</span>
-      <button className="btn" onClick={() => sync.mutate()} disabled={s === "running" || sync.isPending} aria-label="Refresh league data">
-        <RefreshCw /> <span className="hide-sm">Refresh</span>
+      <span>{label}</span>
+      <button className="btn ghost icon" onClick={() => sync.mutate()} disabled={s === "running" || sync.isPending} aria-label="Refresh league data" title="Refresh league data">
+        <RefreshCw />
       </button>
     </div>
   );
@@ -141,49 +144,28 @@ function LeagueSwitch({ current }: { current: League | undefined }) {
   const { data } = useLeagues();
   const nav = useNavigate();
   return (
-    <select className="select league-select" aria-label="League" value={current?.id ?? ""}
-      onChange={(e) => nav(e.target.value ? `/l/${e.target.value}` : "/leagues")}>
-      {data?.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-      <option value="">All leagues / add a league…</option>
-    </select>
+    <div className="switch-league">
+      <span>{current?.name ?? "Leagues"}</span><ChevronDown size={15} />
+      <select className="select league-select" aria-label="League" value={current?.id ?? ""}
+        onChange={(e) => nav(e.target.value ? `/l/${e.target.value}` : "/leagues")}>
+        {data?.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+        <option value="">All leagues / add a league…</option>
+      </select>
+    </div>
   );
 }
 
-const AWS_NOTE = "The daily NBA.com tracking data behind xFP and Luck is published on Amazon Web Services (S3 and "
-  + "CloudFront), and Courtside's simulations are tested at scale on AWS Lambda and re-checked there every morning "
-  + "against this season's results.";
-
-function Dock({ league, myTeamId }: { league: League; myTeamId: number | null }) {
-  const { data } = useRankings(league.id, Boolean(league.settings));
-  const nav = useNavigate();
-  const teamId = useLocation().pathname.match(/\/team\/(\d+)/)?.[1];
-  const rows = data?.teams ?? [];
-  return (
-    <aside className="dock" aria-label="League table">
-      <div className="dock-title"><span>League</span><span className="tiny">by power score</span></div>
-      <div className="table-wrap">
-        <table className="data">
-          <thead>
-            <tr><th className="n">#</th><th>Team</th><th className="n">W–L</th><th className="n">PO%</th></tr>
-          </thead>
-          <tbody>
-            {rows.map((t) => (
-              <tr key={t.team_id} className={`clickable ${String(t.team_id) === teamId ? "selected" : ""} ${t.team_id === myTeamId ? "mine" : ""}`}
-                onClick={() => nav(`/l/${league.id}/team/${t.team_id}`)}>
-                <td className="n muted">{t.rank}</td>
-                <td style={{ maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis" }} title={t.name}>{t.name}</td>
-                <td className="n">{record(t.wins, t.losses, t.ties)}</td>
-                <td className="n">{pct(t.playoff_odds)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div className="dock-foot" title={AWS_NOTE}>
-        <Cloud aria-hidden="true" /> Powered by AWS
-      </div>
-    </aside>
-  );
+function ActivityDialog({ id, close }: { id: string; close: () => void }) {
+  const { data, isLoading, error } = useActivity(id);
+  return <Dialog title="League activity" onClose={close}>
+    {isLoading && <LoadingBlock rows={4} />}
+    {error && <ErrorBox error={error} />}
+    {data && !data.length && <p>No activity yet.</p>}
+    <ul className="list feed">
+      {data?.map(a => <li key={a.id}><time>{relTime(a.created_at)}</time>{a.message}</li>)}
+    </ul>
+    <button className="btn" onClick={close}>Done</button>
+  </Dialog>;
 }
 
 export function LeagueLayout() {
@@ -225,77 +207,110 @@ export function LeagueLayout() {
 
   const base = `/l/${leagueId}`;
   const tabs = leagueTabs(base, Boolean(league?.me?.is_admin));
-  const s = league?.settings;
+  const [modal, setModal] = useState<"search" | "nav" | "account" | "activity" | null>(null);
+  const close = useCallback(() => setModal(null), []);
+  const [sound, setSound] = useState(soundEnabled);
+  const settings = league?.settings;
+  const main = useRef<HTMLElement>(null);
+  const storageKey = JSON.stringify(["cs.watch", isLocalApp() ? "desktop" : serverUrl(), user?.id, leagueId]);
 
+  useEffect(() => {
+    if (main.current) main.current.scrollTop = 0;
+    close();
+  }, [loc.pathname, close]);
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!document.querySelector('[role="dialog"]') && ctx) setModal("search");
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [ctx]);
+
+  const toggleSound = () => {
+    if (!sound) chime("confirm");
+    setSound(!sound);
+    try { localStorage.setItem("cs.sound", !sound ? "on" : "off"); } catch { /* Session only. */ }
+  };
   return (
-    <div className="app">
-      <a className="skip-link" href="#main">Skip to content</a>
-      <FetchLine />
-      <header className="topbar">
-        <AppMenuButton />
-        <BackButton fallback={base} />
-        <Link to={base} className="brand" aria-label="League home" title="League home"><BrandMark /> <span className="hide-sm">Courtside</span></Link>
-        <LeagueSwitch current={league} />
-        {league && <span className="small muted hide-sm">{league.season - 1}–{String(league.season).slice(2)}{s ? ` · Week ${s.current_matchup_period}` : ""}</span>}
-        <span className="spacer" />
-        {league && <SyncStatus league={league} />}
-        {league && <InviteButton league={league} />}
-        <VersionBadge />
-        <ThemeToggle />
-        {!isLocalApp() && (
-          <>
-            <span className="small muted hide-sm">{user?.display_name}</span>
-            <button className="btn ghost icon" onClick={signOut} aria-label="Sign out" title="Sign out"><LogOut /></button>
-          </>
-        )}
-      </header>
-
-      <nav className="tabstrip" aria-label="Sections">
-        {tabs.map((t) => <NavLink key={t.to} to={t.to} end={t.end}>{t.label}</NavLink>)}
-        <NavLink to={`${base}/glossary`} className="end">Glossary</NavLink>
-        <NavLink to={`${base}/methodology`}>Methodology</NavLink>
-      </nav>
-
-      <div className="workspace">
-        {ctx ? <Dock league={ctx.league} myTeamId={ctx.myTeamId} /> : <aside className="dock" />}
-        <main id="main" className="main" tabIndex={-1}>
+    <WatchProvider storageKey={storageKey} key={storageKey}>
+      <div className="app" onClickCapture={e => {
+        if (!sound || !(e.target instanceof Element)) return;
+        const control = e.target.closest("a,button,input[type=checkbox]");
+        if (!control || control.matches("[data-sound],:disabled")) return;
+        chime(control.matches(".primary,[aria-label='Save to watchlist']") ? "confirm" : control.matches("a") ? "open" : "select");
+      }}>
+        <a className="skip-link" href="#main" onClick={e => { e.preventDefault(); main.current?.focus(); }}>Skip to content</a>
+        <FetchLine />
+        <header className="topbar">
+          <AppMenuButton />
+          <button className="btn ghost icon mobile-nav" aria-label="Open navigation" onClick={() => setModal("nav")}><Menu /></button>
+          <Link to={base} className="brand" aria-label="League home"><BrandMark /><span>Courtside</span></Link>
+          <DeskLinks tabs={tabs} menu={() => setModal("nav")} />
+          <span className="spacer" />
+          <button className="search-launch" aria-label="Search league" disabled={!ctx} onClick={() => setModal("search")}>
+            <Search size={16} /><kbd>{window.courtside?.platform === "darwin" ? "⌘" : "Ctrl"} K</kbd>
+          </button>
+          <button className="btn ghost icon" data-sound="" onClick={toggleSound} aria-pressed={sound}
+            title={sound ? "Mute sound" : "Enable sound"} aria-label="Sound effects">{sound ? <Volume2 /> : <VolumeX />}</button>
+          <ThemeToggle />
+          <button className="btn ghost icon activity-launch" title="League activity" aria-label="League activity"
+            onClick={() => setModal("activity")}><Bell />{live && <span className="dot live" />}</button>
+          <button className="avatar" title={user?.display_name} aria-label="Account and league" onClick={() => setModal("account")}>
+            {initials(user?.display_name || "Courtside")}
+          </button>
+        </header>
+        <div className="desk-strip">
+          {window.courtside && <BackButton fallback={base} />}
+          <LeagueSwitch current={league} />
+          {league && <span className="hide-sm">{league.season - 1}–{String(league.season).slice(2)}</span>}
+          {settings && <span>Week {settings.current_matchup_period}</span>}
+          {settings?.today && <span className="hide-sm">{shortDate(settings.today, true)}</span>}
+          {live && <span className="live-label"><span className="dot live" />Live</span>}
+          <div className="strip-actions">
+            {league && <SyncStatus league={league} />}
+            {league && <InviteButton league={league} />}
+            <Link to={`${base}/assistant`}>Assistant</Link>
+          </div>
+        </div>
+        <main id="main" className="main" tabIndex={-1} ref={main}>
           <div className="content">
             {isLoading && <LoadingBlock rows={8} />}
             {error && <ErrorBox error={error} />}
             {ctx && (
               <Ctx.Provider value={ctx}>
                 {!ctx.league.settings && ctx.league.sync.status !== "running" && (
-                  <Notice level="error">
-                    No data loaded for this league yet{ctx.league.sync.error ? `: ${ctx.league.sync.error}` : "."} Use Refresh to try again.
-                  </Notice>
+                  <Notice level="error">No data loaded for this league yet{ctx.league.sync.error ? `: ${ctx.league.sync.error}` : "."} Use Refresh to try again.</Notice>
                 )}
                 <Outlet />
                 {playerId && <PlayerDrawer playerId={playerId} onClose={closePlayer} />}
+                {modal === "search" && <LeagueSearch tabs={tabs} close={close} />}
               </Ctx.Provider>
             )}
           </div>
         </main>
+        {modal === "nav" && <Dialog title="Courtside" className="mobile-menu" onClose={close}>
+          <button className="btn ghost icon menu-close" aria-label="Close navigation" onClick={close}><X /></button>
+          <Sections tabs={tabs} close={close} />
+          {league && <SyncStatus league={league} />}
+          <VersionBadge />
+        </Dialog>}
+        {modal === "activity" && <ActivityDialog id={leagueId} close={close} />}
+        {modal === "account" && <Dialog title={user?.display_name || "Courtside"} onClose={close}>
+          {league && <>
+            <strong>{league.name} · {leagueSize(league)}</strong>
+            <p className="muted">{league.me?.role === "owner" ? "League owner" : "Member"} · {sourceLabel[league.source]} · {league.season - 1}–{String(league.season).slice(2)}</p>
+            <SyncStatus league={league} />
+          </>}
+          {model?.trained && model.trained_through && <p className="small muted">Model trained through {model.trained_through - 1}–{String(model.trained_through).slice(2)}</p>}
+          <Link className="btn" to="/leagues">Manage leagues</Link>
+          {window.courtside?.version && <button className="btn" onClick={() => { close(); openWhatsNew(); }}>What's new in {window.courtside.version}</button>}
+          {!isLocalApp() && <button className="btn" onClick={signOut}><LogOut />Sign out</button>}
+          <button className="btn primary" onClick={close}>Done</button>
+        </Dialog>}
       </div>
-
-      <footer className="statusbar">
-        <span>{league ? `${league.name} · ${leagueSize(league)}` : "Loading"}</span>
-        {s && <span>Week {s.current_matchup_period}{s.today ? ` · ${shortDate(s.today, true)}` : ""}</span>}
-        {live && (
-          <span className="live-label" title="Games are on: scores and today's points refresh from ESPN every few minutes while Courtside is open.">
-            <span className="dot live" aria-hidden="true" />Live
-          </span>
-        )}
-        {league && <span>{sourceLabel[league.source]} data, synced {relTime(league.sync.last_synced_at)}</span>}
-        {model?.trained && <span>Model trained through {model.trained_through ? `${model.trained_through - 1}–${String(model.trained_through).slice(2)}` : "–"}</span>}
-        <span>{league?.me?.role === "owner" ? "League owner" : "Member"}</span>
-        {window.courtside?.version && (
-          <span>
-            <button type="button" className="status-link" onClick={openWhatsNew} title="What's new in each version">
-              Courtside {window.courtside.version} · What's new
-            </button>
-          </span>
-        )}
-      </footer>
-    </div>
+    </WatchProvider>
   );
 }

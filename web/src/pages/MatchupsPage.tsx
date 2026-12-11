@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Distribution, MarginChart, OddsLine, SERIES_A, SERIES_B } from "../components/charts";
@@ -53,31 +53,40 @@ export default function MatchupsPage() {
   const a = (useUrl ? urlA : null) ?? defaultPair?.[0] ?? null;
   const b = (useUrl ? urlB : null) ?? defaultPair?.[1] ?? null;
 
-  const [exclude, setExclude] = useState<string[]>([]);
-  useEffect(() => setExclude([]), [a, b, mp]);
+  const exclude = final ? [] : [...new Set(params.getAll("sit"))].slice(0, 30);
+  const setExclude = (ids: string[]) => {
+    const next = new URLSearchParams(params);
+    next.delete("sit");
+    ids.forEach(id => next.append("sit", id));
+    setParams(next, { replace: true });
+  };
 
   const setPair = (na: number, nb: number) => {
     const next = new URLSearchParams(params);
+    next.delete("sit");
     next.set("a", String(na));
     next.set("b", String(nb));
     setParams(next, { replace: true });
   };
   const setWeek = (m: number) => {
     const next = new URLSearchParams(params);
+    next.delete("sit");
     next.set("mp", String(m));
     setParams(next, { replace: true });
   };
 
-  const sim = useQuery({
-    queryKey: ["league", league.id, "simulate", a, b, mp, [...exclude].sort().join(",")],
+  const canSimulate = a != null && b != null && a !== b && mp != null && !final && !week.isPlaceholderData;
+  const simulation = (sitting: string[]) => ({
+    queryKey: ["league", league.id, "simulate", a, b, mp, [...sitting].sort()],
     queryFn: () => api<SimResult>(`/api/leagues/${league.id}/matchups/simulate`, {
-      body: { team_a: a, team_b: b, matchup_period: mp, exclude },
+      body: { team_a: a, team_b: b, matchup_period: mp, exclude: sitting },
     }),
-    enabled: a != null && b != null && a !== b && mp != null && !final,
-    placeholderData: keepPreviousData,
+    enabled: canSimulate,
     staleTime: 5 * 60_000,
   });
-  const toggle = (pid: string) => setExclude((xs) => (xs.includes(pid) ? xs.filter((x) => x !== pid) : [...xs, pid]));
+  const sim = useQuery({ ...simulation(exclude), placeholderData: keepPreviousData });
+  const baseline = useQuery({ ...simulation([]), enabled: canSimulate && exclude.length > 0 });
+  const toggle = (pid: string) => setExclude(exclude.includes(pid) ? exclude.filter(x => x !== pid) : [...exclude, pid]);
 
   const odds = useQuery({
     queryKey: ["league", league.id, "odds", mp, a, b],
@@ -86,7 +95,7 @@ export default function MatchupsPage() {
   });
   // The live simulation is the latest point, when it's this pairing and nobody is sitting out.
   const s = sim.data;
-  const nowOdds = s && s.is_current && s.matchup_period === mp && exclude.length === 0
+  const nowOdds = !sim.isPlaceholderData && s && s.is_current && s.matchup_period === mp && exclude.length === 0
     && s.teams[0].team_id === a && s.teams[1].team_id === b
     ? { a_win: s.teams[0].win_prob, b_win: s.teams[1].win_prob, a_score: s.teams[0].accrued, b_score: s.teams[1].accrued }
     : null;
@@ -97,7 +106,7 @@ export default function MatchupsPage() {
   return (
     <>
       <PageHead title="Matchups"
-        desc="Each matchup is simulated 10,000 times game by game: who plays, how big a night each player has, and who fills in when a starter sits. Uncheck players to test lineup decisions. Pick a past week to see its final scores." />
+        desc="Compare 10,000 simulated outcomes. Sit players to measure the change in win odds, or pick a past week for final scores." />
       {week.error && <ErrorBox error={week.error} />}
       {week.isLoading && <LoadingBlock rows={6} />}
       {week.data && week.data.weeks.length === 0 && <Panel><Empty title="The fantasy season is over" /></Panel>}
@@ -132,6 +141,20 @@ export default function MatchupsPage() {
             </>}
           </div>
 
+          {!final && exclude.length > 0 && <div className="scenario" aria-live="polite">
+            <div>
+              <strong>Lineup test</strong>
+              {baseline.data && <span> Sitting {exclude.map(id => baseline.data.teams
+                .flatMap(t => t.players).find(p => p.player_id === id)?.name ?? id).join(", ")}</span>}
+            </div>
+            {baseline.error && <ErrorBox error={baseline.error} />}
+            {baseline.data && s && !sim.isPlaceholderData && !week.isPlaceholderData && (
+              <span>{s.teams[0].name} win odds &nbsp;
+                {pct(baseline.data.teams[0].win_prob, 1)} → {pct(s.teams[0].win_prob, 1)} &nbsp;
+                <Delta value={(s.teams[0].win_prob - baseline.data.teams[0].win_prob) * 100} suffix=" pp" />
+              </span>
+            )}
+          </div>}
           {final && (
             <div className="stack">
               <WeekResults title={`${shownWeek ? weekName(shownWeek) : `Week ${mp}`} results`}
@@ -467,7 +490,7 @@ function PlayerSimTable({ t, exclude, onToggle, color }: { t: SimTeam; exclude: 
               const sitting = exclude.includes(p.player_id);
               return (
                 <tr key={p.player_id} style={{ opacity: sitting ? 0.5 : 1 }}>
-                  <td><input type="checkbox" checked={!sitting} onChange={() => onToggle(p.player_id)} aria-label={`${sitting ? "Play" : "Sit"} ${p.name}`} /></td>
+                  <td><input type="checkbox" checked={!sitting} disabled={!sitting && exclude.length >= 30} onChange={() => onToggle(p.player_id)} aria-label={`${sitting ? "Play" : "Sit"} ${p.name}`} /></td>
                   <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.player_id)} sub={p.pro_team} /></td>
                   <td className="n">{fmt1(p.games)}</td>
                   <td className="n muted">{fmt1(p.starts)}</td>

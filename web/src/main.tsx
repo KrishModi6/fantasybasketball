@@ -1,7 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "@fontsource-variable/dm-sans";
+import "@fontsource/barlow-condensed/latin-700.css";
 import "./styles.css";
+import "./shell.css";
+import "./hub.css";
 import { App } from "./App";
 import { ApiError } from "./lib/api";
 import { setupDesktopChrome } from "./lib/desktop";

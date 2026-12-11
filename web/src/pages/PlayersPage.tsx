@@ -59,7 +59,7 @@ export default function PlayersPage() {
 
   return (
     <>
-      <PageHead title="Players" desc="Rest-of-season projections. Select a player to see how the projection is built. Click a column to sort by it, and again to put the lowest first." />
+      <PageHead title="Players" desc="Select a player for projection sources, injury news and watchlist notes. Sort by any stat to compare the field." />
       <div className="toolbar">
         <Segmented label="Availability" value={status} onChange={setStatus}
           options={[{ value: "fa", label: "Free agents" }, { value: "rostered", label: "Rostered" }, { value: "all", label: "All" }]} />
@@ -75,8 +75,8 @@ export default function PlayersPage() {
       {isLoading && <LoadingBlock rows={14} />}
       {data && (
         <Panel flush>
-          <div className="table-wrap" style={{ maxHeight: "calc(100vh - 230px)", overflowY: "auto" }}>
-            <table className="data">
+          <div className="table-wrap" style={{ maxHeight: "max(320px, calc(100dvh - 295px))", overflowY: "auto" }}>
+            <table className="data player-index">
               <thead>
                 <tr>
                   <th className="n">#</th>
@@ -97,7 +97,7 @@ export default function PlayersPage() {
                   <tr key={p.id} className="clickable" onClick={() => openPlayer(p.id)}>
                     <td className="n muted">{p.rank}</td>
                     <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)}
-                      sub={[p.on_waivers ? "waivers" : p.flags.includes("new_team") ? "new team" : undefined, teammateLabel(p.teammates)]
+                      sub={[p.fantasy_team_id == null && p.on_waivers ? "waivers" : p.flags.includes("new_team") ? "new team" : undefined, teammateLabel(p.teammates)]
                         .filter(Boolean).join(" · ") || undefined} /></td>
                     <td className="hide-sm muted">{p.pro_team}</td>
                     <td className="hide-sm muted">{p.positions.join(", ")}</td>

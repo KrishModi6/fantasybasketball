@@ -1,3 +1,4 @@
+import { Hardwood } from "../components/Identity";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -33,6 +34,7 @@ export function JoinPage() {
     <div className="standalone">
       <StandaloneTop />
       <main className="center">
+        <Hardwood />
         <div className="auth-box">
           {preview.isLoading && <LoadingBlock rows={3} />}
           {preview.error && <ErrorBox error={preview.error} />}

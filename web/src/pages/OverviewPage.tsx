@@ -1,113 +1,120 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { GamesPanel } from "../components/GamesPanel";
 import { useLeagueCtx } from "../components/Layout";
-import { Delta, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, Notice, PageHead, Panel, PlayerName, Term } from "../components/ui";
-import { count, fmt0, pct, powerMix, projRecord, projRecordNote, record, relTime, shortDate } from "../lib/format";
-import { useActivity, useClaimTeam, useNews, useRankings, useTeamReport } from "../lib/queries";
+import { Rotation } from "../components/Rotation";
+import { Outlook } from "../components/Outlook";
+import { Delta, Empty, ErrorBox, LoadingBlock, Notice, Panel, PlayerName, Term } from "../components/ui";
+import { fmt0, fmt1, pct, projRecord, record, relTime, serverTime, shortDate, signed } from "../lib/format";
+import { useActivity, useClaimTeam, useNews, useRankings, useTeamReport, useWeekly } from "../lib/queries";
 import { useToast } from "../lib/toast";
 import type { TeamStrength } from "../lib/types";
 
 export function OverviewPage() {
   const { league, myTeamId } = useLeagueCtx();
-  const rankings = useRankings(league.id, Boolean(league.settings));
-  const teams = rankings.data?.teams ?? [];
-  const mine = teams.find((t) => t.team_id === myTeamId) ?? null;
   const s = league.settings;
-  const isPoints = s?.scoring.kind !== "categories";
-  const opp = mine?.current ? teams.find((t) => t.team_id === mine.current!.opponent_id) : undefined;
-
+  const rankings = useRankings(league.id, Boolean(s));
+  const teams = rankings.data?.teams ?? [];
+  const mine = teams.find(t => t.team_id === myTeamId);
+  const weekly = useWeekly(league.id, Boolean(s && myTeamId != null));
+  const weeks = weekly.data?.teams.find(t => t.team_id === myTeamId)?.weeks;
+  const featured = mine?.current ? mine : teams.find(t => t.current);
   return (
-    <>
-      <PageHead
-        title={mine ? mine.name : league.name}
-        desc={mine ? mine.explanation.summary : "League view. Claim your team to get recommendations for it."}
-      />
+    <div className="desk">
       {myTeamId == null && s && <ClaimTeam />}
       {rankings.error && <ErrorBox error={rankings.error} />}
-      {rankings.isLoading && <LoadingBlock rows={10} />}
-      {mine && (
-        <Kpis label="Your team">
-          <Kpi k="Power rank" v={`${mine.rank} / ${teams.length}`} s={<>{pct(mine.power_score)} <Term t="power">power score</Term></>} />
-          {isPoints && <Kpi k={<Term t="pts_wk_team">Points per week</Term>} v={fmt0(mine.ppw)} s={<><Delta value={mine.ppw_vs_avg} digits={0} /> <Term t="vs_avg">vs league average</Term></>} />}
-          <Kpi k={<Term t="proj_record">Projected record</Term>} v={projRecord(mine)}
-            s={`currently ${record(mine.wins, mine.losses, mine.ties)}${mine.byes ? `, ${count(mine.byes, "bye week")}` : ""}`} />
-          <Kpi k={<Term t="playoffs">Playoff odds</Term>} v={pct(mine.playoff_odds)} s={mine.avg_seed ? `average seed ${mine.avg_seed.toFixed(1)}` : "5,000 simulated seasons"} />
-          <Kpi k={<Term t="title">Title odds</Term>} v={pct(mine.title_odds)} />
-          {mine.current && (
-            <Kpi k={<>Week {mine.current.matchup_period} <Term t="win_prob">win probability</Term></>} v={pct(mine.current.win_prob)}
-              tone={mine.current.win_prob >= 0.5 ? "up" : "down"}
-              s={`${fmt0(mine.current.proj_score)} – ${fmt0(mine.current.opp_proj_score)} vs ${opp?.name ?? "opponent"}`} />
-          )}
-        </Kpis>
-      )}
-      {rankings.data && (
-        <div className="grid cols-main" style={{ alignItems: "start" }}>
-          <div className="stack">
-            {mine?.current && opp && <ThisWeek me={mine} opp={opp} />}
-            <Panel title="Power rankings" flush actions={<Link to="rankings" className="small">Details</Link>}>
-              <div className="table-wrap">
-                <table className="data">
-                  <thead>
-                    <tr>
-                      <th className="n">#</th><th>Team</th>{isPoints && <th className="n"><Term t="pts_wk_team" /></th>}{isPoints && <th className="n hide-sm"><Term t="vs_avg" /></th>}
-                      <th className="n"><Term t="power">Power</Term></th><th className="n hide-sm">Record</th><th className="n hide-sm"><Term t="proj_record" /></th><th className="n"><Term t="playoffs" /></th><th className="n"><Term t="title" /></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {teams.map((t) => (
-                      <tr key={t.team_id} className={t.team_id === myTeamId ? "mine" : ""}>
-                        <td className="n muted">{t.rank}</td>
-                        <td><Link to={`team/${t.team_id}`} style={{ color: "var(--text)" }}>{t.name}</Link></td>
-                        {isPoints && <td className="n">{fmt0(t.ppw)}</td>}
-                        {isPoints && <td className="n hide-sm"><Delta value={t.ppw_vs_avg} digits={0} /></td>}
-                        <td className="n" title={powerMix(t)}>{pct(t.power_score)}</td>
-                        <td className="n hide-sm">{record(t.wins, t.losses, t.ties)}</td>
-                        <td className="n hide-sm" title={projRecordNote(t)}>{projRecord(t)}</td>
-                        <td className="n">{pct(t.playoff_odds)}</td>
-                        <td className="n">{pct(t.title_odds)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="panel-foot">Power: this season's record for the share of the season played, plus the expected share of wins against every team in every remaining week for the rest. Odds from 5,000 simulated seasons of the actual schedule.</p>
-            </Panel>
-            <GamesPanel />
-            {myTeamId != null && <QuickMoves teamId={myTeamId} />}
+      {(rankings.isLoading || (!s && league.sync.status === "running")) && <LoadingBlock rows={10} />}
+      {rankings.data && <>
+        <header className="team-line">
+          <div>
+            <h1>{mine?.name ?? league.name}</h1>
+            <span>{league.teams.length} teams &nbsp; / &nbsp; {s?.scoring.kind === "categories" ? "Head-to-head categories" : "Head-to-head points"}</span>
           </div>
-          <div className="stack">
-            <ActivityPanel />
+          {mine && <dl>
+            <div><dt>Record</dt><dd>{record(mine.wins, mine.losses, mine.ties)}</dd></div>
+            <div><dt>Power rank</dt><dd>#{mine.rank}<small> / {teams.length}</small></dd></div>
+            {s?.scoring.kind !== "categories" && <div><dt>Pts / week</dt>
+              <dd>{fmt0(mine.ppw)} <small className={mine.ppw_vs_avg < 0 ? "down" : "up"} title="vs league average">{signed(mine.ppw_vs_avg, 0)}</small></dd></div>}
+            <div><dt>Proj. record</dt><dd>{projRecord(mine)}</dd></div>
+            <div><dt>Playoffs</dt><dd>{pct(mine.playoff_odds, 1)}</dd></div>
+            <div><dt>Title</dt><dd>{pct(mine.title_odds, 1)}</dd></div>
+          </dl>}
+        </header>
+        <div className="desk-body">
+          <div className="desk-work">
+            {mine && <Rotation teamId={mine.team_id} key={mine.team_id} />}
+            {mine && <div className="desk-lower">
+              <Outlook weeks={weeks} teamId={mine.team_id} error={weekly.error} />
+              <QuickMoves teamId={mine.team_id} />
+            </div>}
+            <GamesPanel />
             <NewsPanel />
           </div>
+          <aside className="desk-league">
+            {mine && !mine.current && <Notice>No matchup scheduled for your team. <Link to="team?tab=schedule">View schedule</Link></Notice>}
+            {featured && <Matchup key={`${myTeamId}-${featured.current?.matchup_period}`} first={featured} teams={teams} />}
+            <Leaderboard teams={teams} />
+            <ActivityPanel />
+          </aside>
         </div>
-      )}
-    </>
+      </>}
+    </div>
   );
 }
 
-function ThisWeek({ me, opp }: { me: TeamStrength; opp: TeamStrength }) {
-  const c = me.current!;
-  return (
-    <Panel title={`Week ${c.matchup_period} matchup`} flush
-      actions={<Link to={`matchups?a=${me.team_id}&b=${c.opponent_id}`} className="small">Simulate</Link>}>
-      <div className="table-wrap">
-        <table className="data">
-          <thead><tr><th>Team</th><th className="n"><Term t="pts_wk_team">Projected</Term></th><th className="n"><Term t="win_prob" /></th><th style={{ width: "40%" }} className="hide-sm" /></tr></thead>
-          <tbody>
-            <tr className="mine">
-              <td>{me.name}</td><td className="n">{fmt0(c.proj_score)}</td><td className="n strong">{pct(c.win_prob)}</td>
-              <td className="hide-sm" rowSpan={2}>
-                <div className="wpbar" role="img" aria-label={`${me.name} ${pct(c.win_prob)}`}><span style={{ width: `${c.win_prob * 100}%` }} /></div>
-              </td>
-            </tr>
-            <tr>
-              <td>{opp.name}</td><td className="n">{fmt0(c.opp_proj_score)}</td><td className="n">{pct(1 - c.win_prob)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </Panel>
-  );
+function Matchup({ first, teams }: { first: TeamStrength; teams: TeamStrength[] }) {
+  const { teamName } = useLeagueCtx();
+  const [selected, setSelected] = useState(first.team_id);
+  const seen = new Set<number>();
+  const pairs = [first, ...teams].filter(t => {
+    if (!t.current || seen.has(t.team_id) || seen.has(t.current.opponent_id)) return false;
+    seen.add(t.team_id);
+    seen.add(t.current.opponent_id);
+    return true;
+  });
+  const index = Math.max(0, pairs.findIndex(t => t.team_id === selected));
+  const team = pairs[index];
+  const c = team.current!;
+  const cycle = (step: number) => setSelected(pairs[(index + step + pairs.length) % pairs.length].team_id);
+  const left = Math.round(c.win_prob * 100);
+  return <section className="match-desk">
+    <header className="desk-heading">
+      <h2>Week {c.matchup_period} matchup</h2>
+      {pairs.length > 1 && <div className="row">
+        <button className="linkbtn" aria-label="Previous matchup" onClick={() => cycle(-1)}><ChevronLeft /></button>
+        <span className="muted">{index + 1} / {pairs.length}</span>
+        <button className="linkbtn" aria-label="Next matchup" onClick={() => cycle(1)}><ChevronRight /></button>
+      </div>}
+    </header>
+    <div aria-live="polite" key={team.team_id} className="score-lines">
+      <div><span>Projected</span><span>Win %</span></div>
+      <Link to={`team/${team.team_id}`}><i /><b>{team.name}</b><strong>{fmt1(c.proj_score)}</strong><span>{left}%</span></Link>
+      <Link to={`team/${c.opponent_id}`}><i /><b>{teamName(c.opponent_id)}</b><strong>{fmt1(c.opp_proj_score)}</strong><span>{100 - left}%</span></Link>
+      <div className="wpbar"><span style={{width: pct(c.win_prob, 2)}} /></div>
+      <Link className="match-link" to={`matchups?a=${team.team_id}&b=${c.opponent_id}&mp=${c.matchup_period}`}>
+        Simulate matchup <ArrowUpRight size={15} />
+      </Link>
+    </div>
+  </section>;
+}
+
+function Leaderboard({ teams }: { teams: TeamStrength[] }) {
+  const { myTeamId } = useLeagueCtx();
+  return <section className="board">
+    <header className="desk-heading"><h2>Power rankings</h2><Link to="rankings">All stats <ArrowUpRight /></Link></header>
+    <div className="board-row board-header"><span>#</span><span>Team</span><span>Power</span><span>Playoffs</span></div>
+    <div className="board-list">
+      {teams.map(t => (
+        <Link key={t.team_id} className={`board-row${t.team_id === myTeamId ? " me" : ""}`} to={`team/${t.team_id}`}>
+          <span>{t.rank}</span>
+          <b title={t.name}>{t.name}</b>
+          <span>{pct(t.power_score, 1)}</span>
+          <span>{pct(t.playoff_odds)}</span>
+        </Link>
+      ))}
+    </div>
+  </section>;
 }
 
 function ClaimTeam() {
@@ -132,21 +139,21 @@ function ClaimTeam() {
 
 function QuickMoves({ teamId }: { teamId: number }) {
   const { league, openPlayer } = useLeagueCtx();
-  const { data, isLoading } = useTeamReport(league.id, teamId);
+  const { data, isLoading, error } = useTeamReport(league.id, teamId);
   return (
-    <Panel title="Best add/drop moves" flush actions={<Link to={`team/${teamId}?tab=improve`} className="small">All suggestions</Link>}>
+    <Panel title="Waiver options" flush actions={<Link to={`team/${teamId}?tab=improve`} className="small">Compare moves ↗</Link>}>
       {isLoading && <div style={{ padding: 10 }}><LoadingBlock rows={3} /></div>}
+      {error && <ErrorBox error={error} />}
       {data && data.moves.length === 0 && <Empty title="No free agent improves this roster" />}
       {data && data.moves.length > 0 && (
         <div className="table-wrap">
           <table className="data">
-            <thead><tr><th>Add</th><th>Drop</th><th className="hide-sm">Why</th><th className="n"><Term t="move_wk">Pts/wk</Term></th></tr></thead>
+            <thead><tr><th>Add</th><th>Drop</th><th className="n"><Term t="move_wk">Pts/wk</Term></th></tr></thead>
             <tbody>
               {data.moves.slice(0, 4).map((m) => (
-                <tr key={m.add + m.drop}>
+                <tr key={m.add + m.drop} title={m.reasons.join(", ")}>
                   <td><PlayerName name={m.add_name} onOpen={() => openPlayer(m.add)} /></td>
                   <td><PlayerName name={m.drop_name} onOpen={() => openPlayer(m.drop)} /></td>
-                  <td className="hide-sm muted">{m.reasons.join(", ")}</td>
                   <td className="n"><Delta value={m.delta_per_week} /></td>
                 </tr>
               ))}
@@ -160,15 +167,20 @@ function QuickMoves({ teamId }: { teamId: number }) {
 
 function ActivityPanel() {
   const { league } = useLeagueCtx();
-  const { data } = useActivity(league.id);
+  const { data, error, isLoading } = useActivity(league.id);
   return (
     <Panel title="League activity">
+      {error && <ErrorBox error={error} />}
+      {isLoading && <LoadingBlock rows={2} />}
       {data && data.length === 0 && <p className="small muted">No activity yet.</p>}
       <ul className="list feed">
         {data?.slice(0, 10).map((a) => (
           <li key={a.id} className="small">
             <time dateTime={a.created_at}>{relTime(a.created_at)}</time>
-            <span className={a.kind === "injury" ? "warn" : a.kind === "sync_error" ? "down" : ""}>{a.message}</span>
+            {a.kind === "sync_error" && league.sync.status === "ok" && league.sync.last_synced_at &&
+              serverTime(league.sync.last_synced_at) > serverTime(a.created_at)
+              ? <span className="muted" title={a.message}>Refresh failed. Data synced successfully afterward.</span>
+              : <span className={a.kind === "injury" ? "warn" : a.kind === "sync_error" ? "down" : ""}>{a.message}</span>}
           </li>
         ))}
       </ul>
@@ -178,12 +190,14 @@ function ActivityPanel() {
 
 function NewsPanel() {
   const { league, openPlayer, teamName } = useLeagueCtx();
-  const { data } = useNews(league.id);
+  const { data, isLoading, error } = useNews(league.id);
   const items = (data ?? []).slice().sort((a, b) =>
     Number(Boolean(b.players?.some((p) => p.fantasy_team_id))) - Number(Boolean(a.players?.some((p) => p.fantasy_team_id))));
   return (
     <Panel title="NBA news" note="Shown for context. Headlines do not change projections.">
-      {items.length === 0 && <p className="small muted">No recent headlines.</p>}
+      {error && <ErrorBox error={error} />}
+      {isLoading && <LoadingBlock rows={2} />}
+      {data && items.length === 0 && <p className="small muted">No recent headlines.</p>}
       <ul className="list">
         {items.slice(0, 8).map((n) => (
           <li key={n.id} className="small">

@@ -10,9 +10,11 @@
 
 Then press **Invite** in the top bar. In the desktop app that makes an invite code: copy the invite message (download link, steps and code) and send it to your league. For a private ESPN league the code includes your ESPN cookies, so send it only to people in your league. On a shared server it makes an invite link instead.
 
-Pick your team once, on Overview or the Team tab, and Courtside remembers it: every page opens on your team after that. If you connected an ESPN league with your own cookies, Courtside recognizes your team from your ESPN login on its next refresh, so there's nothing to pick. You can change it later under **League > Members**.
+Pick your team on **Desk** or **My team**. Courtside remembers your choice across pages. If you connected an ESPN league with your own cookies, Courtside recognizes your team from your ESPN login on its next refresh, so there's nothing to pick. You can change it later under **League > Members**.
 
-Courtside reopens where you left off. The back arrow (or your mouse's back button, or Alt+Left) steps back through pages within the league; **All leagues** in the league menu lists every league.
+Courtside reopens where you left off. Use **Alt+Left** to go back or choose **All leagues** in the league menu to switch leagues.
+
+Press **Ctrl+K** (**Cmd+K** on Mac) to search for a player, team or tool. **More** opens the full list of sections. On small screens, use the menu beside the Courtside logo. Sound effects start muted. Use the speaker in the top bar to turn them on.
 
 ## Connecting an ESPN league
 
@@ -49,12 +51,14 @@ Check the league feed for names Courtside couldn't match. Imported rosters don't
 
 ## Pages
 
-**Overview.** Your team at a glance:
-- this week's projected score and win probability;
-- power rank, projected record, and playoff and title odds;
-- the best add/drop right now;
-- **NBA games:** today's games (and tomorrow's, behind a button) with the team Courtside's game model picks, its chance to win, the predicted score, the main reason, and who is out. Once a game starts it shows the score, and a finished game says whether the pick was right. The odds are the ones from before tip-off. They come from a file Courtside publishes a few times a day, so the panel needs the internet and is hidden when it can't be read or there are no games;
-- the live league feed (trades shared, injuries, joins) and NBA news.
+**Desk.** See your record, power rank, playoff chances and current opponent alongside your roster.
+
+- **Best five** fills the five court positions with eligible players from your roster. It skips IR, projected absences and anyone without a game in the next seven days. In points leagues, switch from **Projected** to **Last 10** to compare recent form. Click a jersey to inspect that player.
+- **Roster** lets you test an absence. Uncheck a player to see who takes the spot, then use **Test week** under the court to compare simulated win odds with and without the players you unchecked. The quick estimate on the Desk stays unchanged. These tests leave your real roster untouched.
+- **Daily lineup** uses your league's actual starting slots for each day. Use it to decide who to start.
+- **Season outlook** opens the selected week's matchup. **Waiver options** shows possible pickups and the projected change in points per week.
+- **League activity** shows trades, joins and sync updates. NBA news appears when available.
+- **NBA games:** today's games (and tomorrow's, behind a button) with the team Courtside's game model picks, its chance to win, the predicted score, the main reason, and who is out. Once a game starts it shows the score, and a finished game says whether the pick was right. The odds are the ones from before tip-off. They come from a file Courtside publishes a few times a day, so the panel needs the internet and is hidden when it can't be read or there are no games.
 
 **Rankings.** Every team ranked by *power score*. This season's record counts for the share of the regular season already played; for the rest, it's the projected *all-play win rate*: how often the team would beat every other team, every remaining week. In week 1 it's all projection, halfway it's half each. Hover a power score to see the mix. **Luck** (points leagues) is how many points a week the team's players have been scoring above or below what their chances were worth, counted as often as its best lineups will start them; a team well above zero is likelier to cool off. Select a team's row to see **why**:
 - fantasy points per week from each stat vs league average;
@@ -62,7 +66,8 @@ Check the league feed for names Courtside couldn't match. Imported rosters don't
 - empty lineup slots, games stuck on the bench and schedule volume;
 - injuries.
 
-**Team** (any team via the switcher; the league table on the left of wide screens also opens teams)
+**My team.** Use the team switcher or select a team in the Desk's power rankings to inspect another roster.
+
 - **Roster:** projected FP/G, recent form, **xFP/G** and **Luck** (as on **Players**), games in the next 7 days, expected starts and points per week, value over replacement. On game days, **Today** shows each player's fantasy points so far. **Last 10** needs at least 3 games, counting the end of last season while this one is young, so it stays blank for players who sat out last season's final stretch until they've played 3 games this season.
 - **Daily lineup:** the optimal lineup for each of the next 7 days. *Confidence* is the chance a starter outscores the best bench player who could take that slot. "Locked in" means nobody could replace him.
 - **Improve my team:**
@@ -77,6 +82,8 @@ Check the league feed for names Courtside couldn't match. Imported rosters don't
 3. every adjustment applied (injuries, team change, league overrides), with its cap;
 4. what moved the ML model;
 5. the projection per game next to his actual averages this season.
+
+**Watchlist.** Use the bookmark in a player's profile to save him. Add a scouting note, check recent news and availability, or open the trade and pickup tools. Bookmarks and notes are saved for your account and league in this browser or desktop app. They stay on this device. Clearing app or browser storage removes them.
 
 **Breakouts.** The players most likely to have a breakout season: fantasy points per game up by 5 or more over last season, to at least 20. Each has a chance set before the season, the kinds of evidence behind it (minutes, usage, efficiency, age and experience, ESPN's projection), the FP/G that would make it a breakout for him (his line), and how this season is going. A player past his line over 8 or more games is marked **on pace**. Filter to free agents to find candidates you can still add.
 
@@ -106,7 +113,7 @@ Uncheck a player to see the odds if he sits, e.g. to decide on a questionable st
 - **What a ruling does:** it's only a label. Courtside reads from ESPN and never writes to it, so a real veto still happens on ESPN, and Courtside's numbers and verdict stay as they are.
 - **Who the admin is:** whoever connected the league with their own ESPN details. A copy joined with an invite code isn't the admin, unless its owner runs the league and enters their admin code under **League admin** on the League tab. The tab appears right after. If two people connected the same ESPN league by hand, the first one to make a ruling becomes the admin, and the other copy stops showing this tab.
 
-**Glossary.** Not sure what a number means? Point at any label with a dotted underline to see its definition, or open the **Glossary** tab (top right) for the full list in plain English.
+**Glossary.** Not sure what a number means? Point at any label with a dotted underline to see its definition, or choose **More > Glossary** for the full list in plain English.
 
 ## Adjusting a projection
 
