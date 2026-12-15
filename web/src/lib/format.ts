@@ -1,3 +1,5 @@
+import type { TeamStrength } from "./types";
+
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
@@ -33,11 +35,26 @@ export const luckNote = (players: { name: string; per_week: number }[]) => {
     cold && cold.per_week <= -0.5 ? `coldest ${cold.name} ${signed(cold.per_week, 0)}` : "",
   ].filter(Boolean).join(", ");
 };
-/** How a power score is made up: this season's record for the share played, the projection for the rest. */
-export const powerMix = (t: { wins: number; losses: number; ties: number; record_weight: number; projected_allplay: number }) =>
-  t.record_weight > 0
-    ? `${pct(t.record_weight)} this season's record (${record(t.wins, t.losses, t.ties)}), ${pct(1 - t.record_weight)} projected all-play (${pct(t.projected_allplay)})`
-    : `All projection so far: ${pct(t.projected_allplay)} projected all-play win rate`;
+/** Which weeks a power score looks at: the next few (what teams are ranked by) or the rest of the season. */
+export type PowerView = "near" | "ros";
+export const nearLabel = (weeks: number | undefined) => (weeks === 1 ? "This week" : `Next ${weeks || 3} weeks`);
+export const ordinal = (n: number) => {
+  const tail = n % 100 >= 10 && n % 100 <= 20 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${tail}`;
+};
+/** How a power score is made up: the weeks played (all-play, or the record without weekly scores), then the projection. */
+export const powerMix = (
+  t: Pick<TeamStrength, "wins" | "losses" | "ties" | "season_pct" | "season_basis" | "season_weight" | "near_allplay" | "near_weeks" | "projected_allplay">,
+  view: PowerView,
+) => {
+  const ahead = view === "ros" ? "the rest of the season" : t.near_weeks === 1 ? "this week" : `the next ${t.near_weeks} weeks`;
+  const projected = `projected for ${ahead} (${pct(view === "ros" ? t.projected_allplay : t.near_allplay)})`;
+  if (!(t.season_weight > 0)) return `All ${projected}`;
+  const soFar = t.season_basis === "all_play"
+    ? `weekly scores so far (beat ${pct(t.season_pct)} of the league)`
+    : `this season's record (${record(t.wins, t.losses, t.ties)})`;
+  return `${pct(t.season_weight)} ${soFar}, ${pct(1 - t.season_weight)} ${projected}`;
+};
 
 export function relTime(iso: string | null | undefined): string {
   if (!iso) return "never";

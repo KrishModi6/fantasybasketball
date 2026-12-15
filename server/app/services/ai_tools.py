@@ -102,8 +102,10 @@ class ToolBox:
 
         team = {"type": "string", "description": "Team name or id. Omit for the user's own team."}
         return [
-            fn("league_overview", "Power rankings for every team: record, projected points per week, power score (this "
-               "season's record for the share of the season played, projected all-play win rate for the rest), "
+            fn("league_overview", "Power rankings for every team: record, projected points per week, a "
+               "power score over the next few weeks (this is the ranking) and one over the rest of the season with its "
+               "own rank. Both are the projected all-play win rate blended with the all-play win rate of this season's "
+               "weekly scores, or the record when there are no weekly scores. Also "
                "projected final record, playoff and title odds from 5,000 season simulations."),
             fn("team_roster", "A team's roster with each player's projection, schedule, injury and weekly contribution, "
                "plus the team's diagnosed weak spots.", {"team": team}),
@@ -241,10 +243,14 @@ class ToolBox:
             teams.append({
                 "rank": t.rank, "team": t.name, "team_id": t.team_id, "manager": t.owner,
                 "is_users_team": t.team_id == self.my_team_id, "record": f"{t.wins}-{t.losses}-{t.ties}",
-                "pts_per_week": _r(t.ppw, 0), "vs_league_avg": _r(t.ppw_vs_avg, 0), "power_score": _r(t.power_score, 3),
+                "pts_per_week": _r(t.ppw, 0), "vs_league_avg": _r(t.ppw_vs_avg, 0),
+                "power_score_next_weeks": _r(t.power_score, 3), "next_weeks": t.near_weeks,
+                "rest_of_season_rank": t.ros_rank, "power_score_rest_of_season": _r(t.ros_score, 3),
                 # Points a week its players ran above (+, likely to cool off) or below (-) what their chances were worth.
                 "luck_pts_per_week": _r(t.luck_ppw, 0),
-                "record_share_of_power_score": _r(t.record_weight, 2), "projected_all_play_win_rate": _r(t.projected_allplay, 3),
+                "season_so_far_win_rate": _r(t.season_pct, 3), "season_so_far_basis": t.season_basis,
+                "season_so_far_share_of_power_score": _r(t.season_weight, 2),
+                "projected_all_play_win_rate_next_weeks": _r(t.near_allplay, 3), "projected_all_play_win_rate_rest_of_season": _r(t.projected_allplay, 3),
                 "projected_record": "-".join(str(x) for x in t.proj_record()), "projected_wins": _r(t.proj_wins, 1),
                 "regular_season_games": t.proj_games, "bye_weeks": t.byes, "playoff_odds": _r(t.playoff_odds, 3),
                 "title_odds": _r(t.title_odds, 3), "why": t.explanation.get("summary"),
@@ -265,7 +271,7 @@ class ToolBox:
         strength = d["strength"] or {}
         return {
             "team": d["name"], "team_id": tid, "record": d["record"],
-            "power_rank": strength.get("rank"), "summary": strength.get("explanation", {}).get("summary"),
+            "power_rank": strength.get("rank"), "rest_of_season_rank": strength.get("ros_rank"), "summary": strength.get("explanation", {}).get("summary"),
             "playoff_odds": _r(strength.get("playoff_odds"), 3), "title_odds": _r(strength.get("title_odds"), 3),
             "roster": roster,
             "weak_spots": [{"issue": w["title"], "detail": w["detail"]} for w in report[:5]],

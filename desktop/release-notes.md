@@ -1,6 +1,12 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.2.1
+## What's new in 7.2.2
+
+- **Power rankings show how good a team is right now.** Teams are ranked on this week and the next two, so injuries and returns move them quickly. **Rest of season** sits next to it with its own rank, and a switch above the table orders by either one.
+- **An easy schedule no longer moves you up.** The rankings used to count your win-loss record. Now they count how many teams your score would have beaten each week, so losing to the week's top score doesn't sink you. In a test on three real seasons, the new rankings called the next three weeks right more often than the old ones.
+- **See what a score is made of.** Select a team for its projection and its season so far, or hover a score for the mix. Overview and the team page show both ranks too.
+
+## In 7.2.1
 
 - **The original Assistant quick questions are back.** Choose **Review completed trades** for lineup impact, votes, and rulings, or **Power rankings blurbs** for a line of friendly trash talk about every team. **Rankings recap** gives you the straight rundown, and suggested follow-ups are still available in your chats.
 - **See the details behind each win-chance point.** Hover or tap a point in **Matchups** to see when it was recorded, both teams' win odds, and the score. You can also focus the chart and use the arrow keys.

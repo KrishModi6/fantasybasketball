@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { GamesPanel } from "../components/GamesPanel";
 import { useLeagueCtx } from "../components/Layout";
 import { Delta, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, Notice, PageHead, Panel, PlayerName, Term } from "../components/ui";
-import { count, fmt0, pct, powerMix, projRecord, projRecordNote, record, relTime, shortDate } from "../lib/format";
+import { count, fmt0, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, relTime, shortDate } from "../lib/format";
 import { useActivity, useClaimTeam, useNews, useRankings, useTeamReport } from "../lib/queries";
 import { useToast } from "../lib/toast";
 import type { TeamStrength } from "../lib/types";
@@ -27,7 +27,7 @@ export function OverviewPage() {
       {rankings.isLoading && <LoadingBlock rows={10} />}
       {mine && (
         <Kpis label="Your team">
-          <Kpi k="Power rank" v={`${mine.rank} / ${teams.length}`} s={<>{pct(mine.power_score)} <Term t="power">power score</Term></>} />
+          <Kpi k={<Term t="power">Power rank</Term>} v={`${mine.rank} / ${teams.length}`} s={<>{ordinal(mine.ros_rank)} for the <Term t="power_ros">rest of season</Term></>} />
           {isPoints && <Kpi k={<Term t="pts_wk_team">Points per week</Term>} v={fmt0(mine.ppw)} s={<><Delta value={mine.ppw_vs_avg} digits={0} /> <Term t="vs_avg">vs league average</Term></>} />}
           <Kpi k={<Term t="proj_record">Projected record</Term>} v={projRecord(mine)}
             s={`currently ${record(mine.wins, mine.losses, mine.ties)}${mine.byes ? `, ${count(mine.byes, "bye week")}` : ""}`} />
@@ -50,7 +50,7 @@ export function OverviewPage() {
                   <thead>
                     <tr>
                       <th className="n">#</th><th>Team</th>{isPoints && <th className="n"><Term t="pts_wk_team" /></th>}{isPoints && <th className="n hide-sm"><Term t="vs_avg" /></th>}
-                      <th className="n"><Term t="power">Power</Term></th><th className="n hide-sm">Record</th><th className="n hide-sm"><Term t="proj_record" /></th><th className="n"><Term t="playoffs" /></th><th className="n"><Term t="title" /></th>
+                      <th className="n"><Term t="power">{nearLabel(teams[0]?.near_weeks).replace("weeks", "wks")}</Term></th><th className="n"><Term t="power_ros">ROS</Term></th><th className="n hide-sm">Record</th><th className="n hide-sm"><Term t="proj_record" /></th><th className="n"><Term t="playoffs" /></th><th className="n"><Term t="title" /></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -60,7 +60,8 @@ export function OverviewPage() {
                         <td><Link to={`team/${t.team_id}`} style={{ color: "var(--text)" }}>{t.name}</Link></td>
                         {isPoints && <td className="n">{fmt0(t.ppw)}</td>}
                         {isPoints && <td className="n hide-sm"><Delta value={t.ppw_vs_avg} digits={0} /></td>}
-                        <td className="n" title={powerMix(t)}>{pct(t.power_score)}</td>
+                        <td className="n strong" title={powerMix(t, "near")}>{pct(t.power_score)}</td>
+                        <td className="n muted" title={powerMix(t, "ros")}>{pct(t.ros_score)}</td>
                         <td className="n hide-sm">{record(t.wins, t.losses, t.ties)}</td>
                         <td className="n hide-sm" title={projRecordNote(t)}>{projRecord(t)}</td>
                         <td className="n">{pct(t.playoff_odds)}</td>
@@ -70,7 +71,7 @@ export function OverviewPage() {
                   </tbody>
                 </table>
               </div>
-              <p className="panel-foot">Power: this season's record for the share of the season played, plus the expected share of wins against every team in every remaining week for the rest. Odds from 5,000 simulated seasons of the actual schedule.</p>
+              <p className="panel-foot">Ranked by the share of the league each team beats in a week, projected over this week and the next two and blended with its scores so far. ROS is the same over the rest of the season. Odds from 5,000 simulated seasons of the actual schedule.</p>
             </Panel>
             <GamesPanel />
             {myTeamId != null && <QuickMoves teamId={myTeamId} />}

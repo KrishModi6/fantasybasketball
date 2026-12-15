@@ -9,10 +9,11 @@ Category leagues: each category total is approximated as Normal (percentages
 via the delta method), giving per-category win probabilities; the matchup
 result is the Poisson-binomial count of categories won (ties split).
 
-The headline "power score" is the expected all-play win rate over the
-remaining regular-season weeks (each team vs. every other team, every week),
-which removes schedule luck. Playoff and title odds come from a Monte Carlo
-of the actual remaining schedule and the bracket.
+The headline "power score" is an all-play win rate (each team vs. every other
+team, every week), which removes schedule luck: mostly the expected one over the
+next three weeks, partly the real one over the weeks played. Beside it is the same
+score over the rest of the regular season. Playoff and title odds come from a Monte Carlo of the actual remaining schedule
+and the bracket.
 """
 
 from __future__ import annotations
@@ -39,6 +40,13 @@ WINNERS_BRACKET = "WINNERS_BRACKET"  # ESPN's playoffTierType for a championship
 # per team. Without it playoff odds were far too sure (calibration slope 0.49); at 0.10 the slope is 0.93
 # and the Brier score 9% lower (scripts/backtest_sims.py). Draft-day odds are still a little too sure.
 SEASON_TEAM_CV = 0.10
+# Both power scores count the weeks played for this much of the share of the regular season they make up (so by
+# the last week they're half of it) and the projection for the rest. Until 7.2.1 it was the head-to-head record
+# at the full share, over the rest of the season. In 900 synthetic leagues on 2023-24 to 2025-26 box scores, the
+# pairs of teams put in the right order for the next three weeks: that 64.5%, all-play at half the share over the
+# rest of the season 66.8%, and over the next three weeks 68.8% (docs/METHODOLOGY.md, section 3).
+SEASON_WEIGHT = 0.5
+NEAR_WEEKS = 3  # the power score that ranks teams looks this many weeks ahead, the current one included
 
 
 @dataclass
@@ -47,11 +55,16 @@ class TeamStrength:
     name: str
     abbrev: str
     owner: str | None
-    rank: int = 0
-    power_score: float = 0.0  # record_weight * record_pct + (1 - record_weight) * projected_allplay
+    rank: int = 0  # by power_score: how good the team is right now
+    power_score: float = 0.0  # season_weight * season_pct + (1 - season_weight) * near_allplay
+    near_allplay: float = 0.0  # expected all-play win rate over the next NEAR_WEEKS weeks
+    near_weeks: int = NEAR_WEEKS  # how many weeks that is (fewer at the end of the season)
+    ros_rank: int = 0  # by ros_score
+    ros_score: float = 0.0  # the same blend with projected_allplay: the rest of the season
     projected_allplay: float = 0.0  # expected all-play win rate over the remaining regular-season weeks
-    record_pct: float | None = None  # this season's win rate, ties as half (None before any game)
-    record_weight: float = 0.0  # share of the regular season already played
+    season_pct: float | None = None  # win rate in the weeks played, ties as half (None before any)
+    season_basis: str | None = None  # what season_pct is: "all_play", or "record" without weekly scores
+    season_weight: float = 0.0  # how much of both scores season_pct is
     ppw: float = 0.0
     ppw_vs_avg: float = 0.0
     luck_ppw: float | None = None  # pts/week its players ran above (+) or below (-) their xFP; None without tracking
@@ -412,6 +425,27 @@ def _play_bracket(slots: np.ndarray, ids: list[int], mm: MatchupModel, playoff_m
     return slots[:, 0]
 
 
+def season_allplay(ctx: AnalysisContext) -> tuple[dict[int, float], int]:
+    """Each team's all-play win rate in the regular-season weeks played (its score against every other team's
+    that week, ties as half), and the number of those weeks. A team on a bye sits the week out, on both sides:
+    nobody sets a lineup for a week without a game. Empty for category leagues and sources without scores."""
+    if not ctx.is_points:
+        return {}, 0
+    weeks: dict[int, dict[int, float]] = {}
+    for m in ctx.s.matchups:
+        if m.winner != "UNDECIDED" and m.away_team_id is not None \
+                and m.matchup_period <= ctx.s.settings.regular_season_matchups:
+            week = weeks.setdefault(m.matchup_period, {})
+            week[m.home_team_id], week[m.away_team_id] = m.home_score, m.away_score
+    weeks = {mp: week for mp, week in weeks.items() if any(week.values())}
+    rates: dict[int, list[float]] = {}
+    for week in weeks.values():
+        for tid, score in week.items():
+            others = [s for o, s in week.items() if o != tid]
+            rates.setdefault(tid, []).append(sum((score > s) + 0.5 * (score == s) for s in others) / len(others))
+    return {tid: float(np.mean(r)) for tid, r in rates.items()}, len(weeks)
+
+
 def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | None = None,
                     with_sim: bool = True) -> list[TeamStrength]:
     results = results or team_windows(ctx)
@@ -432,37 +466,48 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
         ppw[tid] = float(np.mean(vals)) if vals else 0.0
     league_avg = float(np.mean(list(ppw.values()))) if ppw else 0.0
 
-    # All-play expected win rate.
-    allplay = {tid: 0.0 for tid in ids}
+    # All-play expected win rate: over the next few weeks (this one counts what's already scored) and over the
+    # rest of the regular season.
     pairs = list(combinations(ids, 2))
-    sample_mps = future_reg
-    for mp in sample_mps:
-        for a, b in pairs:
-            p = mm.p_win(a, b, mp)
-            allplay[a] += p
-            allplay[b] += 1 - p
-    denom = max(1, len(sample_mps) * (len(ids) - 1))
-    allplay = {k: v / denom for k, v in allplay.items()}
 
-    # This season's record counts for the share of the regular season already played, the projection for
-    # the rest: the projected final win rate, with an average opponent in every remaining week so schedule
-    # luck stays out of the future part.
-    record: dict[int, tuple[float | None, float]] = {}
+    def expected_allplay(mps: list[int]) -> dict[int, float]:
+        total = {tid: 0.0 for tid in ids}
+        for mp in mps:
+            for a, b in pairs:
+                p = mm.p_win(a, b, mp)
+                total[a] += p
+                total[b] += 1 - p
+        return {tid: v / max(1, len(mps) * (len(ids) - 1)) for tid, v in total.items()}
+
+    near_mps = [mp for mp in ctx.remaining_mps() if mp >= cur][:NEAR_WEEKS]
+    near = expected_allplay(near_mps)
+    allplay = expected_allplay(future_reg)
+
+    # The weeks played count for SEASON_WEIGHT of the share of the regular season they make up, the projection
+    # for the rest. Both are all-play, so a team isn't moved up or down by which opponents it happened to draw.
+    # Without weekly scores all there is to go on is the record.
+    so_far, weeks_played = season_allplay(ctx)
+    season: dict[int, tuple[float | None, str | None, float]] = {}
     for t in ctx.s.teams:
         played = t.wins + t.losses + t.ties
-        weight = min(1.0, played / max(reg, played, 1))
-        record[t.id] = ((t.wins + 0.5 * t.ties) / played if played else None, weight)
+        if t.id in so_far:
+            season[t.id] = so_far[t.id], "all_play", SEASON_WEIGHT * min(1.0, weeks_played / max(reg, 1))
+        elif played and not so_far:
+            season[t.id] = (t.wins + 0.5 * t.ties) / played, "record", SEASON_WEIGHT * played / max(reg, played)
+        else:
+            season[t.id] = None, None, 0.0
 
-    def power(tid: int) -> float:
-        pct, weight = record[tid]
-        return allplay[tid] if pct is None else weight * pct + (1 - weight) * allplay[tid]
+    def power(tid: int, projected: dict[int, float]) -> float:
+        pct, _, weight = season[tid]
+        return projected[tid] if pct is None else weight * pct + (1 - weight) * projected[tid]
 
     sim = simulate_season(ctx, mm, ppw=ppw) if with_sim else {}
     out = []
     for t in ctx.s.teams:
         ts = TeamStrength(team_id=t.id, name=t.name, abbrev=t.abbrev, owner=t.owner_name,
-                          power_score=power(t.id), projected_allplay=allplay[t.id], record_pct=record[t.id][0],
-                          record_weight=record[t.id][1] if record[t.id][0] is not None else 0.0,
+                          power_score=power(t.id, near), near_allplay=near[t.id], near_weeks=len(near_mps),
+                          ros_score=power(t.id, allplay), projected_allplay=allplay[t.id], season_pct=season[t.id][0],
+                          season_basis=season[t.id][1], season_weight=season[t.id][2],
                           ppw=ppw[t.id], ppw_vs_avg=ppw[t.id] - league_avg,
                           wins=t.wins, losses=t.losses, ties=t.ties)
         if sim:
@@ -478,7 +523,9 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
         ts.explanation = explain_team(ctx, t.id, results, ppw, league_avg, mm, future_reg)
         ts.luck_ppw = ts.explanation.get("luck", {}).get("per_week")
         out.append(ts)
-    out.sort(key=lambda x: (-x.power_score, -x.projected_allplay))
+    for i, ts in enumerate(sorted(out, key=lambda x: (-x.ros_score, -x.power_score)), 1):
+        ts.ros_rank = i
+    out.sort(key=lambda x: (-x.power_score, -x.ros_score))
     for i, ts in enumerate(out, 1):
         ts.rank = i
     _add_summaries(ctx, out)
@@ -554,12 +601,20 @@ def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowRe
     return ex
 
 
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
 def _add_summaries(ctx: AnalysisContext, teams: list[TeamStrength]) -> None:
     for ts in teams:
         ex = ts.explanation
         bits = []
+        if ts.near_weeks:
+            ahead = "this week" if ts.near_weeks == 1 else f"over the next {ts.near_weeks} weeks"
+            bits.append(f"Ranks {_ordinal(ts.rank)} {ahead} and {_ordinal(ts.ros_rank)} over the rest of the season")
         if ctx.is_points:
-            bits.append(f"Projects {ts.ppw:,.0f} pts/week ({ts.ppw_vs_avg:+,.0f} vs league average)")
+            bits.append(f"{'projects' if bits else 'Projects'} {ts.ppw:,.0f} pts/week the rest of the way "
+                        f"({ts.ppw_vs_avg:+,.0f} vs league average)")
             sb = [s for s in ex.get("stat_breakdown", []) if abs(s["diff"]) >= 5]
             pos = [s for s in sb if s["diff"] > 0][:2]
             neg = [s for s in sb if s["diff"] < 0][:2]
@@ -582,7 +637,11 @@ def _add_summaries(ctx: AnalysisContext, teams: list[TeamStrength]) -> None:
         if sched and abs(sched["player_games_per_week"] - sched["league_avg"]) >= 1.5:
             more = sched["player_games_per_week"] > sched["league_avg"]
             bits.append(("favourable" if more else "light") + " schedule volume")
-        if ts.record_weight > 0:
+        if ts.season_weight > 0:
             rec = f"{ts.wins}-{ts.losses}" + (f"-{ts.ties}" if ts.ties else "")
-            bits.append(f"the {rec} record counts for {ts.record_weight:.0%} of the power score")
+            if ts.season_basis == "all_play":
+                bits.append(f"{rec}, with weekly scores that beat {ts.season_pct:.0%} of the league so far "
+                            f"({ts.season_weight:.0%} of the power score)")
+            else:
+                bits.append(f"the {rec} record counts for {ts.season_weight:.0%} of the power score")
         ex["summary"] = "; ".join(bits) + "."

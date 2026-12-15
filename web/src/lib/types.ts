@@ -177,10 +177,15 @@ export interface TeamStrength {
   abbrev: string;
   owner: string | null;
   rank: number;
-  power_score: number;
+  power_score: number; // over the next near_weeks weeks: what the ranking goes by
+  near_allplay: number;
+  near_weeks: number; // 3, fewer at the end of the season
+  ros_rank: number;
+  ros_score: number; // the same score over the rest of the season
   projected_allplay: number;
-  record_pct: number | null;
-  record_weight: number;
+  season_pct: number | null; // win rate in the weeks played; null before any
+  season_basis: "all_play" | "record" | null; // "record" when the league has no weekly scores
+  season_weight: number; // how much of both scores season_pct is
   ppw: number;
   ppw_vs_avg: number;
   luck_ppw: number | null; // pts/week its players ran above (+) or below (−) their xFP; null without tracking

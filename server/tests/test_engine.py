@@ -25,7 +25,7 @@ from fbb.lineup import SlotModel, solve_day
 from fbb.models import GameLog, Player, RosterEntry, ScoringSettings, SeasonLine, TrackingLine
 from fbb.projections import MANUAL_LIMIT, SEASON_ONLY_AFTER_GAMES, ProjectionEngine, games_from_injury_note
 from fbb.schedule import GAME_LENGTH
-from fbb.strength import MatchupModel, TeamStrength, league_strength, round_robin, team_windows
+from fbb.strength import MatchupModel, TeamStrength, league_strength, round_robin, season_allplay, team_windows
 from fbb.trades import (
     TradeEvaluator,
     TradeSide,
@@ -804,19 +804,85 @@ def test_matchup_periods_are_monday_to_sunday(snapshot):
     assert max(mps) == 13  # 12 regular weeks + one playoff round
 
 
-def test_power_score_blends_record_by_season_played(snapshot):
+def test_power_score_uses_the_record_only_without_weekly_scores(snapshot):
     base = {ts.team_id: ts for ts in league_strength(AnalysisContext(snapshot), with_sim=False)}
-    assert all(ts.power_score == ts.projected_allplay and ts.record_weight == 0 for ts in base.values())
-    # Halfway through a 12-week season: the weakest projected team is 6-0, everyone else 0-6.
+    assert all(ts.power_score == ts.near_allplay and ts.ros_score == ts.projected_allplay and ts.season_weight == 0
+               for ts in base.values())
+    # Halfway through a 12-week season, records only (a file import): one team is 6-0, everyone else 0-6.
     weakest = min(base.values(), key=lambda ts: ts.projected_allplay).team_id
     for t in snapshot.teams:
         t.wins, t.losses = (6, 0) if t.id == weakest else (0, 6)
+    ts = next(t for t in league_strength(AnalysisContext(snapshot), with_sim=False) if t.team_id == weakest)
+    assert ts.season_basis == "record" and ts.season_pct == 1.0 and ts.season_weight == pytest.approx(0.25)
+    assert ts.power_score == pytest.approx(0.25 * 1.0 + 0.75 * base[weakest].near_allplay)
+    assert ts.ros_score == pytest.approx(0.25 * 1.0 + 0.75 * base[weakest].projected_allplay)
+    assert "6-0 record counts for 25%" in ts.explanation["summary"]
+
+
+def _play_weeks(snap, weeks: int, score) -> None:
+    """Plays the first ``weeks`` weeks out: ``score(team_id, week)`` is each team's final score."""
+    team = {t.id: t for t in snap.teams}
+    for m in snap.matchups:
+        if m.matchup_period <= weeks:
+            m.home_score, m.away_score = score(m.home_team_id, m.matchup_period), score(m.away_team_id, m.matchup_period)
+            m.winner = "HOME" if m.home_score > m.away_score else "AWAY"
+            won, lost = (m.home_team_id, m.away_team_id) if m.winner == "HOME" else (m.away_team_id, m.home_team_id)
+            team[won].wins += 1
+            team[lost].losses += 1
+    _start_week(snap, weeks + 1)
+
+
+def test_power_score_ignores_who_a_team_happened_to_play(snapshot):
+    # Six weeks in, every team puts up the same score each week: team 1 the most, the last team the least.
+    _play_weeks(snapshot, 6, lambda tid, mp: 1500.0 - 50 * tid)
+    n = len(snapshot.teams)
+    before = {ts.team_id: ts for ts in league_strength(AnalysisContext(snapshot), with_sim=False)}
+    for tid, ts in before.items():
+        assert ts.season_basis == "all_play" and ts.season_weight == pytest.approx(0.25)  # half of 6/12
+        assert ts.season_pct == pytest.approx((n - tid) / (n - 1))
+        assert ts.power_score == pytest.approx(0.25 * ts.season_pct + 0.75 * ts.near_allplay)
+        assert ts.ros_score == pytest.approx(0.25 * ts.season_pct + 0.75 * ts.projected_allplay)
+    # The same scores with the records turned upside down (other opponents): nobody's power score moves.
+    for t in snapshot.teams:
+        t.wins, t.losses = t.losses, t.wins
+    after = {ts.team_id: ts for ts in league_strength(AnalysisContext(snapshot), with_sim=False)}
+    assert {tid: ts.power_score for tid, ts in after.items()} == {tid: ts.power_score for tid, ts in before.items()}
+    assert "25% of the power score" in after[1].explanation["summary"]
+
+
+def test_teams_rank_by_the_next_three_weeks_with_the_rest_of_the_season_beside_it(snapshot):
+    # Team 1 is the strongest. Its best four players go out for three weeks: it drops now, not for the season.
+    healthy = {ts.team_id: ts for ts in league_strength(AnalysisContext(snapshot), with_sim=False)}
+    assert healthy[1].rank == healthy[1].ros_rank == 1 and healthy[1].near_weeks == 3
+    back = snapshot.schedule.period_dates[snapshot.settings.matchup_periods[4][0]]
+    for e in snapshot.team(1).roster[:4]:
+        snapshot.players[e.player_id].injury_status, snapshot.players[e.player_id].expected_return = "OUT", back
     ranked = league_strength(AnalysisContext(snapshot), with_sim=False)
-    top = ranked[0]
-    assert top.team_id == weakest and top.record_weight == pytest.approx(0.5) and top.record_pct == 1.0
-    assert top.power_score == pytest.approx(0.5 * 1.0 + 0.5 * top.projected_allplay)
-    assert top.projected_allplay == pytest.approx(base[weakest].projected_allplay)
-    assert "6-0 record counts for 50%" in top.explanation["summary"]
+    hurt = next(ts for ts in ranked if ts.team_id == 1)
+    assert hurt.near_allplay < hurt.projected_allplay - 0.1 and hurt.rank > hurt.ros_rank
+    assert [ts.rank for ts in ranked] == list(range(1, len(ranked) + 1))
+    assert sorted(ts.ros_rank for ts in ranked) == list(range(1, len(ranked) + 1))
+    assert [ts.power_score for ts in ranked] == sorted((ts.power_score for ts in ranked), reverse=True)
+    assert "over the next 3 weeks and" in hurt.explanation["summary"]
+    # The last regular-season week and the one playoff round are all that's left: two weeks ahead, not three.
+    _start_week(snapshot, 12)
+    assert all(ts.near_weeks == 2 for ts in league_strength(AnalysisContext(snapshot), with_sim=False))
+
+
+def test_season_allplay_leaves_out_byes_and_unplayed_weeks():
+    snap = make_snapshot(n_teams=5)  # one team sits out every week
+    _play_weeks(snap, 2, lambda tid, mp: 1000.0 + tid)
+    playing = {mp: sorted(t for m in snap.matchups if m.matchup_period == mp for t in (m.home_team_id, m.away_team_id))
+               for mp in (1, 2)}
+    assert all(len(ids) == 4 for ids in playing.values())
+    rates, weeks = season_allplay(AnalysisContext(snap))
+    assert weeks == 2
+    for tid, rate in rates.items():
+        assert rate == pytest.approx(np.mean([ids.index(tid) / 3 for ids in playing.values() if tid in ids]))
+    # Results with no scores behind them (0-0) say nothing about who would have beaten whom.
+    for m in snap.matchups:
+        m.home_score = m.away_score = 0.0
+    assert season_allplay(AnalysisContext(snap)) == ({}, 0)
 
 
 def test_round_robin_is_balanced():
