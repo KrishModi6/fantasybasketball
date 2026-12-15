@@ -44,7 +44,7 @@ Base URL: your server, e.g. `http://localhost:8000`. Interactive docs (Swagger U
 ## Analytics
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/api/leagues/{id}/rankings` | `{teams: TeamStrength[], scoring, as_of}`. Rank, power score, pts/week, projected record, playoff/title odds, current matchup, explanation |
+| GET | `/api/leagues/{id}/rankings` | `{teams: TeamStrength[], scoring, as_of}`. Rank and power score (next 3 weeks), rest-of-season rank and score, pts/week, projected record, playoff/title odds, current matchup, explanation |
 | GET | `/api/leagues/{id}/teams/{team_id}` | Roster with projections, expected starts and pts/week, upcoming weeks (mean ± sd), strength |
 | GET | `/api/leagues/{id}/teams/{team_id}/report` | `{weaknesses, moves (add/drop), streaming}` |
 | GET | `/api/leagues/{id}/teams/{team_id}/lineup?days=7` | Optimal daily lineups with a confidence per start |

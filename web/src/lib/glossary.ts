@@ -11,7 +11,7 @@ export const GLOSSARY_SECTIONS: { title: string; keys: TermKey[] }[] = [
   { title: "Breakouts", keys: ["breakout", "breakout_chance", "breakout_last", "breakout_line", "breakout_backtest"] },
   { title: "How a projection is built", keys: ["source_weight", "games_pct", "preseason_blend"] },
   { title: "Your team", keys: ["pts_wk_team", "pts_wk_player", "vs_avg", "starts_wk", "confidence", "move_wk", "this_week", "move_ros", "ros_cost", "week_sd"] },
-  { title: "Rankings and the season", keys: ["power", "proj_record", "playoffs", "title", "share", "starts_ros", "player_games_wk", "empty_slots", "bench_games", "pts_lost", "stat_diff"] },
+  { title: "Rankings and the season", keys: ["power", "power_ros", "power_so_far", "proj_record", "playoffs", "title", "share", "starts_ros", "player_games_wk", "empty_slots", "bench_games", "pts_lost", "stat_diff"] },
   { title: "Matchups", keys: ["win_prob", "range80", "margin", "player_games", "tie", "sim_games", "sim_starts", "sim_pts", "swing"] },
   { title: "Trades", keys: ["verdict", "fit", "change_wk", "vs_roster", "trade_ros", "playoff_weeks", "raw_value", "odds_change", "you_wk", "you_ros", "partner_pct"] },
 ];
@@ -60,7 +60,9 @@ export const GLOSSARY = {
   ros_cost: { term: "ROS cost", def: "Rest-of-season points you give up by dropping that player to make the move." },
   week_sd: { term: "± sd", def: "How far the weekly score typically lands from the projection. About two weeks in three are within this many points; the bar shows that range." },
 
-  power: { term: "Power score", def: "A 0–100% rating of team strength. This season's record counts for the share of the season played; the rest is how often the team would beat every other team in a week (its all-play win rate) from its projections." },
+  power: { term: "Power score", def: "A 0–100% rating of team strength: how often the team beats every other team in a week (its all-play win rate). Most of it is projected over this week and the next two; the weeks already played count for more as the season goes on, up to half. Teams are ranked by it, so it's how good they are right now. Who a team happened to play doesn't matter." },
+  power_ros: { term: "Rest of season", def: "The power score over every week left in the regular season instead of the next three, with the team's rank by it. A team with good players due back from injury ranks higher here." },
+  power_so_far: { term: "Season so far", def: "How often the team's weekly scores beat every other team's in the weeks played. Leagues without weekly scores use the win rate instead. It counts for half the share of the season played, in both power scores." },
   proj_record: { term: "Proj.", def: "Projected final record: the record so far plus the wins expected from simulating the rest of the regular season, in whole games. With an odd number of teams one team sits out each week (a bye), so teams with more byes play fewer games." },
   playoffs: { term: "Playoffs", def: "Chance to make the playoffs, from 5,000 simulated seasons." },
   title: { term: "Title", def: "Chance to win the championship, from 5,000 simulated seasons." },

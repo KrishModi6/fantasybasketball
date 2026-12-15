@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Bar, Diverging } from "../components/charts";
 import { useLeagueCtx } from "../components/Layout";
 import { Delta, ErrorBox, LoadingBlock, PageHead, Panel, PlayerName, Segmented, Term } from "../components/ui";
-import { fmt0, fmt1, luckNote, pct, powerMix, projRecord, projRecordNote, record, shortDate, signed } from "../lib/format";
+import { fmt0, fmt1, luckNote, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, shortDate, signed, type PowerView } from "../lib/format";
 import { useRankings, useWeekly } from "../lib/queries";
 import type { TeamStrength } from "../lib/types";
 
@@ -11,18 +11,24 @@ export default function RankingsPage() {
   const { league, myTeamId } = useLeagueCtx();
   const { data, error, isLoading } = useRankings(league.id, Boolean(league.settings));
   const [open, setOpen] = useState<number | null>(myTeamId);
+  const [view, setView] = useState<PowerView>("near");
   const isPoints = data?.scoring !== "categories";
-  const cols = isPoints ? 12 : 9;
+  const cols = isPoints ? 13 : 10;
+  const near = nearLabel(data?.teams[0]?.near_weeks);
+  const teams = data ? (view === "near" ? data.teams : [...data.teams].sort((a, b) => a.ros_rank - b.ros_rank)) : [];
   return (
     <>
       <PageHead
         title="Power rankings"
-        desc="Ranked by power score: this season's record counts for the share of the regular season already played, and the projected all-play win rate (each team against every other team in every remaining week, with optimal daily lineups) counts for the rest. In week 1 it's all projection; halfway it's half each. Records and odds from 5,000 simulations of the actual schedule and playoff bracket. Select a row for the breakdown."
+        desc="Ranked by power score: each team's all-play win rate, its score against every other team's every week, so an easy or hard schedule doesn't move anyone. The ranking looks at this week and the next two, so it's how good a team is right now; switch to the rest of the season to see who's built for the long run. The weeks already played count too, for more as the season goes on. Records and odds from 5,000 simulations of the actual schedule and playoff bracket. Select a row for the breakdown."
       />
       {error && <ErrorBox error={error} />}
       {isLoading && <LoadingBlock rows={12} />}
       {data && (
-        <Panel flush>
+        <Panel flush title="Teams" actions={
+          <Segmented label="Rank by" value={view} onChange={setView}
+            options={[{ value: "near", label: near }, { value: "ros", label: "Rest of season" }]} />
+        }>
           <div className="table-wrap">
             <table className="data">
               <thead>
@@ -30,8 +36,9 @@ export default function RankingsPage() {
                   <th className="n">#</th>
                   <th>Team</th>
                   <th className="hide-sm">Manager</th>
-                  <th className="n"><Term t="power">Power</Term></th>
-                  <th className="hide-sm" style={{ width: 120 }} />
+                  <th className="n"><Term t="power">{near}</Term></th>
+                  <th className="n"><Term t="power_ros" /></th>
+                  <th className="hide-sm" style={{ width: 90 }} />
                   {isPoints && <th className="n"><Term t="pts_wk_team" /></th>}
                   {isPoints && <th className="n"><Term t="vs_avg" /></th>}
                   {isPoints && <th className="n hide-sm"><Term t="team_luck">Luck</Term></th>}
@@ -42,15 +49,16 @@ export default function RankingsPage() {
                 </tr>
               </thead>
               <tbody>
-                {data.teams.map((t) => (
+                {teams.map((t) => (
                   <Fragment key={t.team_id}>
                     <tr className={`clickable ${open === t.team_id ? "selected" : ""} ${t.team_id === myTeamId ? "mine" : ""}`}
                       onClick={() => setOpen(open === t.team_id ? null : t.team_id)} aria-expanded={open === t.team_id}>
-                      <td className="n muted">{t.rank}</td>
+                      <td className="n muted">{view === "near" ? t.rank : t.ros_rank}</td>
                       <td><Link to={`../team/${t.team_id}`} relative="path" onClick={(e) => e.stopPropagation()} style={{ color: "var(--text)" }}>{t.name}</Link></td>
                       <td className="hide-sm muted">{t.owner ?? "–"}</td>
-                      <td className="n" title={powerMix(t)}>{pct(t.power_score)}</td>
-                      <td className="hide-sm" title={powerMix(t)}><Bar value={t.power_score} max={1} tick={0.5} label={`${pct(t.power_score)} power score`} /></td>
+                      <PowerCell t={t} view="near" on={view === "near"} />
+                      <PowerCell t={t} view="ros" on={view === "ros"} />
+                      <td className="hide-sm" title={powerMix(t, view)}><Bar value={score(t, view)} max={1} tick={0.5} label={`${pct(score(t, view))} power score`} /></td>
                       {isPoints && <td className="n">{fmt0(t.ppw)}</td>}
                       {isPoints && <td className="n"><Delta value={t.ppw_vs_avg} digits={0} /></td>}
                       {isPoints && (
@@ -73,8 +81,19 @@ export default function RankingsPage() {
           </div>
         </Panel>
       )}
-      {data && <WeeklyGrid order={data.teams.map((t) => t.team_id)} />}
+      {data && <WeeklyGrid order={teams.map((t) => t.team_id)} />}
     </>
+  );
+}
+
+const score = (t: TeamStrength, view: PowerView) => (view === "near" ? t.power_score : t.ros_score);
+
+/** One of a team's two power scores with its rank by it; the one the table is ordered by stands out. */
+function PowerCell({ t, view, on }: { t: TeamStrength; view: PowerView; on: boolean }) {
+  return (
+    <td className={`n ${on ? "strong" : "muted"}`} title={powerMix(t, view)}>
+      {pct(score(t, view))} <span className="tiny faint">{ordinal(view === "near" ? t.rank : t.ros_rank)}</span>
+    </td>
   );
 }
 
@@ -238,7 +257,11 @@ function Explanation({ t, isPoints }: { t: TeamStrength; isPoints: boolean }) {
         </div>
         <div className="stack" style={{ gap: 8 }}>
           <dl className="kv">
-            <dt><Term t="power" /></dt><dd>{pct(t.power_score)} <span className="faint">{powerMix(t)}</span></dd>
+            <dt><Term t="power">{nearLabel(t.near_weeks)}</Term></dt><dd title={powerMix(t, "near")}>{pct(t.power_score)} <span className="faint">{pct(t.near_allplay)} projected</span></dd>
+            <dt><Term t="power_ros" /></dt><dd title={powerMix(t, "ros")}>{pct(t.ros_score)} <span className="faint">{pct(t.projected_allplay)} projected</span></dd>
+            {t.season_weight > 0 && (
+              <><dt><Term t="power_so_far" /></dt><dd>{pct(t.season_pct)} <span className="faint">{pct(t.season_weight)} of both</span></dd></>
+            )}
             {ex.luck?.per_week != null && (
               <><dt><Term t="team_luck" /></dt><dd><Delta value={ex.luck.per_week} digits={0} /> pts/week <span className="faint">{luckNote(ex.luck.players)}</span></dd></>
             )}

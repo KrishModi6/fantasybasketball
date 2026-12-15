@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  count, fmt1, luckNote, pct, projRecord, projRecordNote, record, signed, signedPct, syncFailedText, syncLabel, untilTime,
+  count, fmt1, luckNote, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, signed, signedPct, syncFailedText, syncLabel, untilTime,
 } from "../lib/format";
 
 describe("refresh status", () => {
@@ -54,6 +54,17 @@ describe("format", () => {
     expect(luckNote(players)).toBe("hottest Fred VanVleet +19, coldest Jamal Murray −24");
     expect(luckNote([{ name: "Paul Reed", per_week: 0.2 }])).toBe("");
     expect(luckNote([])).toBe("");
+  });
+  it("says what a power score is made of", () => {
+    const t = { wins: 1, losses: 5, ties: 0, near_allplay: 0.31, near_weeks: 3, projected_allplay: 0.43, season_pct: 0.367, season_weight: 0.21 };
+    expect(powerMix({ ...t, season_basis: "all_play" }, "near")).toBe("21% weekly scores so far (beat 37% of the league), 79% projected for the next 3 weeks (31%)");
+    expect(powerMix({ ...t, season_basis: "all_play" }, "ros")).toBe("21% weekly scores so far (beat 37% of the league), 79% projected for the rest of the season (43%)");
+    expect(powerMix({ ...t, season_basis: "record", near_weeks: 1 }, "near")).toBe("21% this season's record (1–5), 79% projected for this week (31%)");
+    expect(powerMix({ ...t, season_basis: null, season_pct: null, season_weight: 0 }, "near")).toBe("All projected for the next 3 weeks (31%)");
+  });
+  it("names the weeks ahead and a rank", () => {
+    expect([nearLabel(3), nearLabel(1), nearLabel(undefined)]).toEqual(["Next 3 weeks", "This week", "Next 3 weeks"]);
+    expect([1, 2, 3, 4, 11, 12, 21].map(ordinal)).toEqual(["1st", "2nd", "3rd", "4th", "11th", "12th", "21st"]);
   });
   it("counts with a plural", () => {
     expect(count(1, "team")).toBe("1 team");
