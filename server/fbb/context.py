@@ -380,7 +380,7 @@ class AnalysisContext:
                 back[pid] = min((d for d, v in self.p_play(pid).items() if v > 0), default=math.inf)
 
         def value_from(pid: str, day: int) -> float:
-            return self.value_pg[pid] * sum(v for d, v in self.p_play(pid).items() if d >= day)
+            return self.value_pg[pid] * sum(v for d, v in self.p_play(pid).items() if d >= day and d in self.days)
 
         cuts: dict[str, tuple[int, str | None]] = {}
         kept = list(roster)
@@ -396,15 +396,14 @@ class AnalysisContext:
 
     def expected_games(self, pid: str, days: list[int] | None = None) -> float:
         pp = self.p_play(pid)
-        if days is None:
-            return sum(pp.values())
+        days = self.days if days is None else days
         return sum(pp.get(d, 0.0) for d in days)
 
     def output_games(self, pid: str) -> float:
-        """His expected games left, each counted at his form that day (fewer than expected_games in his first
-        games of the season): rest-of-season value is value per game times this."""
+        """His expected games left in the fantasy schedule, each counted at his form that day."""
         form = self.form(pid)
-        return sum(p * form.get(d, 1.0) for d, p in self.p_play(pid).items())
+        pp = self.p_play(pid)
+        return sum(pp.get(d, 0.0) * form.get(d, 1.0) for d in self.days)
 
     # -- the core simulation ------------------------------------------------------
 

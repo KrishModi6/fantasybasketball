@@ -78,7 +78,7 @@ Check the league feed for names Courtside couldn't match. Imported rosters don't
 
 **Players.** Free agents, rostered players, or everyone. Filter by position, search, and sort by projection, rest-of-season value, games next week and more. Click a player to see exactly how the projection was built:
 1. the three sources and their weights;
-2. how much this season's games count so far (from 15 games on, only this season counts);
+2. how much this season's games count so far, alongside the prior and decaying carryover;
 3. every adjustment applied (injuries, team change, league overrides), with its cap;
 4. what moved the ML model;
 5. the projection per game next to his actual averages this season.

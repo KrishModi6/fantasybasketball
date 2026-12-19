@@ -47,7 +47,7 @@ export const GLOSSARY = {
 
   source_weight: { term: "Weight", def: "How much each source counts in his preseason projection. The weights come from testing which mix predicted past seasons best." },
   games_pct: { term: "Games %", def: "The share of his team's games that source expects him to play." },
-  preseason_blend: { term: "Preseason blend", def: "The sources combined: his projection before this season's games are added in. After 15 games this season it no longer counts." },
+  preseason_blend: { term: "Preseason blend", def: "The sources combined: his projection before this season's games are added in. Its influence falls as this season's evidence accumulates." },
 
   pts_wk_team: { term: "Pts/wk", def: "Projected fantasy points per week, with the best possible lineup set every day." },
   pts_wk_player: { term: "Pts/wk", def: "The fantasy points per week this player adds to your lineup. Only games where he'd be in your starting lineup count." },

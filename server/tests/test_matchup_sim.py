@@ -102,6 +102,24 @@ def test_category_matchup():
     assert 0.3 < fg["a_mean"] < 0.7
 
 
+def test_accrued_efg_percentage_includes_made_threes():
+    snap = make_snapshot()
+    snap.settings.scoring = ScoringSettings(kind="categories", categories=["EFG%"], points={})
+    ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
+    sim = MatchupSimulator(ctx)
+    zeros = np.zeros((1, len(EVENTS)))
+    sides = [
+        {"totals": zeros.copy(), "acc_stats": {"FGM": 6.0, "3PM": 2.0, "FGA": 10.0}},
+        {"totals": zeros.copy(), "acc_stats": {"FGM": 4.0, "3PM": 0.0, "FGA": 10.0}},
+    ]
+
+    _, _, categories = sim._categories(sides)
+    row = categories["rows"][0]
+    assert row["a_mean"] == pytest.approx(0.7)
+    assert row["b_mean"] == pytest.approx(0.4)
+    assert row["a_win"] == 1.0 and row["tie"] == 0.0
+
+
 def test_rejects_bad_requests():
     ctx = _ctx()
     sim = MatchupSimulator(ctx)

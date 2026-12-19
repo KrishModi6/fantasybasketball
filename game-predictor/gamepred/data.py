@@ -130,6 +130,8 @@ def _season_file(kind: str, url: str, tidy, season: int, refresh: bool) -> pd.Da
     try:
         df = tidy(pd.read_parquet(io.BytesIO(_get(url.format(year=season + 1)).content)))
     except FileNotFoundError:  # a season that hasn't started, or isn't published yet
+        if path.exists():
+            return pd.read_csv(path, dtype={"GAME_ID": str})
         return pd.DataFrame(columns=TEAM_COLUMNS if kind == "teams" else PLAYER_COLUMNS)
     except RuntimeError:
         if path.exists():  # GitHub is unreachable: an older copy beats none

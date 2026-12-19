@@ -56,6 +56,14 @@ Courtside only reads from ESPN. It never changes your team or league.
 | **Trade rulings** | The league's admin gets an **Admin** tab listing real trades and board posts, each with Courtside's change per week, playoff and title odds, and verdict for every team, and rules each one **Fair** or **Not fair** with a note. Everyone sees the rulings on the league board, labelled as the admin's call. A ruling is only a label: it never changes Courtside's numbers, and Courtside never writes to ESPN, so a real veto still happens there. See [ADMIN_GUIDE: Trade rulings](docs/ADMIN_GUIDE.md#trade-rulings). |
 | **Data** | An ESPN connector (public, or private with cookies), CSV/JSON import for any platform, scheduled refreshes, rate limiting and caching. |
 
+## Projection notes
+
+In-season rates blend prior estimates with recent games; the prior is not abruptly dropped after 15 games. In two historical recency backtests, that cutoff increased rest-of-season FP/G error. This is not a guarantee of future accuracy; see [Methodology](docs/METHODOLOGY.md) for details and limitations.
+
+Teammate availability can adjust projected production. Injury reports, rotations, minutes and data freshness still matter, so treat projections as estimates and check the latest news.
+
+Streaming recommendations are current-week what-ifs: they do not save a roster move or alter the baseline rest-of-season projection. Use Search in the top bar (Ctrl+K or Cmd+K) to find players, teams and tools.
+
 ## Quick start (local)
 
 Prerequisites: Python 3.11+ and Node 20+.

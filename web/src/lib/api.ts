@@ -38,7 +38,11 @@ declare global {
   }
 }
 
+const storageFallback = new Map<string, string | null>();
+
 function safeGet(key: string): string | null {
+  if (storageFallback.has(key)) return storageFallback.get(key) ?? null;
+
   try {
     return localStorage.getItem(key);
   } catch {
@@ -49,8 +53,11 @@ function safeSet(key: string, value: string | null) {
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    storageFallback.delete(key);
+    return true;
   } catch {
-    /* storage unavailable (private mode) — session-only */
+    storageFallback.set(key, value);
+    return false;
   }
 }
 
@@ -63,7 +70,7 @@ export function serverUrl(): string {
   return ""; // same origin
 }
 export function setServerUrl(url: string | null) {
-  safeSet(SERVER_KEY, url ? url.trim().replace(/\/$/, "") : null);
+  return safeSet(SERVER_KEY, url ? url.trim().replace(/\/$/, "") : null);
 }
 export const isDesktop = () => Boolean(window.courtside);
 /** Desktop app running its own engine: one local user, signed in automatically. */
@@ -88,7 +95,8 @@ type Opts = { method?: string; body?: unknown; form?: FormData; signal?: AbortSi
 
 export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T> {
   const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const requestToken = token;
+  if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
   let body: BodyInit | undefined;
   if (opts.form) body = opts.form;
   else if (opts.body !== undefined) {
@@ -115,7 +123,7 @@ export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T
     data = text;
   }
   if (!res.ok) {
-    if (res.status === 401 && token) {
+    if (res.status === 401 && requestToken && requestToken === token) {
       setToken(null);
       window.dispatchEvent(new Event("cs:signed-out"));
     }

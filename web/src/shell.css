@@ -233,6 +233,7 @@ table.data tbody tr.selected:nth-child(even) td { background: var(--accent-dim);
   .topbar .brand { font-size: 18px; gap: 6px; margin: 0; }
   .topbar .brand svg { width: 22px; }
   .topbar .btn.icon, .search-launch { width: 28px; padding: 0; border: 0; justify-content: center; }
+  .search-launch .search-label { display: none; }
   .strip-actions .sync span:not(.dot) { display: none; }
   .strip-actions, .desk-strip, .sync { gap: 6px; }
   .switch-league { max-width: 42vw; }

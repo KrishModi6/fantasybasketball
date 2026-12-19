@@ -310,6 +310,20 @@ def test_rest_of_season_value_counts_his_first_games_at_their_dip():
     assert settled.output_games("1") == pytest.approx(settled.expected_games("1"))
 
 
+def test_rest_of_season_values_stop_at_the_fantasy_schedule():
+    snap = make_snapshot()
+    ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
+    pid = "1"
+    assert max(ctx.days) < max(snap.schedule.games)
+    expected_games = sum(ctx.p_play(pid).get(day, 0.0) for day in ctx.days)
+    output_games = sum(ctx.p_play(pid).get(day, 0.0) * ctx.form(pid).get(day, 1.0) for day in ctx.days)
+    assert ctx.expected_games(pid) == pytest.approx(expected_games)
+    assert ctx.output_games(pid) == pytest.approx(output_games)
+    values = player_values(ctx)[pid]
+    assert values["ros_games"] == pytest.approx(expected_games)
+    assert values["ros_value"] == pytest.approx(ctx.value_pg[pid] * output_games)
+
+
 @pytest.mark.usefixtures("no_teammates")
 def test_opening_dip_waits_for_an_injured_player_to_return():
     snap = make_snapshot(injured={"1": "OUT"})
@@ -783,13 +797,12 @@ def test_this_seasons_games_count_more_than_last_seasons():
     assert _with_games([2027]).fp_pg - base > 2 * (_with_games([2026]).fp_pg - base) > 0
 
 
-def test_last_season_stops_counting_once_this_season_has_enough_games():
+def test_prior_and_carryover_remain_after_fifteen_games():
     big_per_min = ScoringSettings().fantasy_points(BIG_GAME) / 36
-    pr = _with_games([2026] * 5 + [2027] * SEASON_ONLY_AFTER_GAMES)
-    assert pr.fp_pg / pr.mpg == pytest.approx(big_per_min)  # no preseason prior left
-    assert pr.in_season_weight == 1 and pr.carryover_games == 0 and pr.carryover_weight == 0
-    early = _with_games([2026] * 5 + [2027] * (SEASON_ONLY_AFTER_GAMES - 1))
-    assert early.fp_pg / early.mpg < big_per_min and early.carryover_games == 5
+    pr = _with_games([2026] * 5 + [2027] * 15)
+    assert pr.fp_pg / pr.mpg < big_per_min
+    assert 0 < pr.in_season_weight < 1
+    assert pr.carryover_games == 5 and pr.carryover_weight > 0
 
 
 # ---- calendar --------------------------------------------------------------------
@@ -984,6 +997,44 @@ def test_a_player_below_a_pickup_counts_as_one(snapshot):
     weeks = max(1.0, len(ctx.days) / 7)
     assert me["delta_vs_roster_per_week"] == pytest.approx((me["after_ros"] - as_is.mean) / weeks)
     assert any("Against the roster as it is" in line for line in r["math"][0]["lines"])
+
+
+def test_trade_replacement_value_respects_waiver_clearance(monkeypatch):
+    snap = make_snapshot()
+    free = snap.free_agents()
+    unavailable, available = free[:2]
+    unavailable.on_waivers = True
+    fantasy_days = [day for days in snap.settings.matchup_periods.values() for day in days]
+    clear_day = max(fantasy_days) - 7
+    unavailable.waiver_clears = datetime.combine(snap.schedule.period_dates[clear_day], time(3), tzinfo=EASTERN)
+
+    projections = ProjectionEngine(snap, model=None).project_all()
+    for player in free:
+        projections[player.id] = replace(projections[player.id], fp_pg=1.0, availability=1.0, games_out=0.0, climb=0.0)
+    projections[unavailable.id] = replace(projections[unavailable.id], fp_pg=60.0)
+    projections[available.id] = replace(projections[available.id], fp_pg=30.0)
+    ctx = AnalysisContext(snap, projections)
+    assert ctx.first_day(unavailable.id) == clear_day
+
+    monkeypatch.setattr("fbb.trades.FA_SKIP", 0)
+    assert pickup_pool(ctx)[0] == available.id
+
+
+@pytest.mark.parametrize(
+    "category,home_stats,away_stats",
+    [
+        ("PTS", {"PTS": 10000.0}, {"PTS": 0.0}),
+        ("FG%", {"FGM": 1000.0, "FGA": 1000.0}, {"FGM": 0.0, "FGA": 1000.0}),
+    ],
+)
+def test_current_week_category_odds_include_accrued_stats(category, home_stats, away_stats):
+    snap = make_snapshot()
+    snap.settings.scoring = ScoringSettings(kind="categories", categories=[category], points={})
+    matchup = snap.matchups[0]
+    matchup.home_stats, matchup.away_stats = home_stats, away_stats
+    ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
+    odds = MatchupModel(ctx, team_windows(ctx)).p_win(matchup.home_team_id, matchup.away_team_id, matchup.matchup_period)
+    assert odds > 0.999
 
 
 def test_getting_an_injured_player_opens_no_spot():
@@ -1680,3 +1731,17 @@ def test_offer_finder_rejects_bad_picks(snapshot):
     for msg, targets in cases.items():
         with pytest.raises(ValueError, match=msg):
             find_offers(ctx, 1, targets, ev)
+
+def test_streaming_recommendations_leave_rest_of_season_unchanged():
+    from copy import deepcopy
+    snap = make_snapshot()
+    snap.current_period = 3
+    fa = next(p for p in snap.players.values() if p.fantasy_team_id is None)
+    _star(snap, fa.id)
+    ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
+    roster = list(ctx.team_roster(1))
+    before = deepcopy(ctx.project_window(roster, ctx.days, team_id=1))
+    moves = streaming_moves(ctx, 1)["moves"]
+    assert moves
+    assert ctx.team_roster(1) == roster
+    assert ctx.project_window(ctx.team_roster(1), ctx.days, team_id=1) == before

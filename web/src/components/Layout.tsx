@@ -251,7 +251,7 @@ export function LeagueLayout() {
           <DeskLinks tabs={tabs} menu={() => setModal("nav")} />
           <span className="spacer" />
           <button className="search-launch" aria-label="Search league" disabled={!ctx} onClick={() => setModal("search")}>
-            <Search size={16} /><kbd>{window.courtside?.platform === "darwin" ? "⌘" : "Ctrl"} K</kbd>
+          <Search size={16} /><span className="search-label">Search players, teams, tools</span><kbd>{window.courtside?.platform === "darwin" ? "⌘" : "Ctrl"} K</kbd>
           </button>
           <button className="btn ghost icon" data-sound="" onClick={toggleSound} aria-pressed={sound}
             title={sound ? "Mute sound" : "Enable sound"} aria-label="Sound effects">{sound ? <Volume2 /> : <VolumeX />}</button>

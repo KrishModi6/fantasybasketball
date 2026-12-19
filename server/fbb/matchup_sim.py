@@ -302,7 +302,8 @@ class MatchupSimulator:
                 acc = side["acc_stats"]
                 if c in RATIO_STATS:
                     num, den = RATIO_STATS[c]
-                    made = st[num] + acc.get(num, 0.0) if num != "EFGM" else st["EFGM"]
+                    made = (st[num] + acc.get(num, 0.0) if num != "EFGM" else
+                            st["EFGM"] + acc.get("FGM", 0.0) + 0.5 * acc.get("3PM", 0.0))
                     att = st[den] + acc.get(den, 0.0)
                     vals.append(np.where(att > 0, made / np.maximum(att, 1e-9), 0.0))
                 else:

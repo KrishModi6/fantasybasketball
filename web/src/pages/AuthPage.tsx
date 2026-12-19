@@ -61,15 +61,18 @@ export function AuthForm({ onDone }: { onDone?: () => void }) {
 
 function ServerSetting() {
   const [value, setValue] = useState(serverUrl());
+  const [current, setCurrent] = useState(serverUrl());
+  const [sessionOnly, setSessionOnly] = useState(false);
   return (
     <div className="panel form">
       <div className="field">
         <label htmlFor="srv">Server address</label>
         <div className="row">
           <input id="srv" className="input wide" placeholder="https://courtside.example.com" value={value} onChange={(e) => setValue(e.target.value)} />
-          <button type="button" className="btn" onClick={() => { setServerUrl(value || null); window.location.reload(); }}>Save</button>
+          <button type="button" className="btn" onClick={() => { const persisted = setServerUrl(value || null); setCurrent(serverUrl()); setSessionOnly(!persisted); if (persisted) window.location.reload(); }}>Save</button>
         </div>
-        <span className="hint">Currently {serverUrl() || "this website"}. Everyone in a league must use the same server.</span>
+        <span className="hint">Currently {current || "this website"}. Everyone in a league must use the same server.</span>
+        {sessionOnly && <span className="hint">Storage unavailable; this server address is for this session only.</span>}
       </div>
     </div>
   );

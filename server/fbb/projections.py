@@ -11,9 +11,9 @@ Order of operations for every player (each step is recorded for the UI):
      minutes of prior evidence (K per stat, estimated from backtest error), and
      this season's games are added with exponential recency decay. Early in a
      season, last season's closing games are added too, behind this season's
-     and at a reduced weight. From SEASON_ONLY_AFTER_GAMES games played, the
-     prior and last season's games drop out: this season's games alone.
-     A player's first games of a season run below his projection (the opening
+    and at a reduced weight. The prior remains, and carryover fades as
+    current games accumulate.
+          A player's first games of a season run below his projection (the opening
      dip, deeper and longer for a rookie): their minutes count scaled back up,
      and the weekly windows (fbb/context.py) project his own first games below it.
   3. Bounded adjustments (news layer). Only structured signals are used and
@@ -72,9 +72,9 @@ PRIOR_STRENGTH_SCALE = 1.0  # multiplier on the learned per-stat prior strengths
 CARRYOVER_GAMES = 10
 CARRYOVER_RATE_WEIGHT = 0.25
 CARRYOVER_MINUTES_WEIGHT = 0.25
-# From this many games played this season, a projection is this season's games alone: the preseason prior
-# (built from last season's stats) and last season's closing games stop counting.
-SEASON_ONLY_AFTER_GAMES = 15
+# Keep the prior and decayed carryover all season; the 15-game cutoff
+# performed worse in the ROS backtest. Finite thresholds allow comparison.
+SEASON_ONLY_AFTER_GAMES = math.inf
 # A player's first games of a season fall short of his projection: in 2023-24 to 2025-26, players who played
 # their team's opener scored 9% below it in game 1, 7% in games 2-3 and 3% in games 4-8, then level. About 3/5
 # of it is minutes, the rest output per minute. His n-th game is projected at (1 - OPENING_DIP_MINUTES x e) x

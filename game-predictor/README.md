@@ -55,6 +55,8 @@ python -m gamepred publish predictions.json                  # today's and tomor
   results first (otherwise this season's file is fetched again once it is three hours old).
 - Team abbreviations are ESPN's (`NY`, `SA`, `GS`, `NO`, `UTAH`, `WSH`); the NBA's (`NYK`, `SAS`, `GSW`, ...) work too.
 
+Past dates use the latest team state and trained model, and the current injury report unless disabled. They are not point-in-time historical forecasts; use the backtest for evaluation.
+
 ## In Courtside
 
 Courtside's Overview page has an **NBA games** panel with these predictions. The desktop app can't run this

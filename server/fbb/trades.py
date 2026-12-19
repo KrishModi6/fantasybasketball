@@ -145,7 +145,11 @@ def roster_capacity(ctx: AnalysisContext, team_id: int, roster: list[str]) -> in
 
 
 def _ros_value(ctx: AnalysisContext, pid: str) -> float:
-    return ctx.value_pg[pid] * ctx.output_games(pid)
+    first_day = ctx.first_day(pid)
+    play = ctx.p_play(pid)
+    form = ctx.form(pid)
+    games = sum(play.get(day, 0.0) * form.get(day, 1.0) for day in ctx.days if day >= first_day)
+    return ctx.value_pg[pid] * games
 
 
 def pickup_pool(ctx: AnalysisContext) -> list[str]:
@@ -190,6 +194,8 @@ def apply_trade(ctx: AnalysisContext, team_id: int, gives: list[str], receives: 
     while len(roster) > capacity(roster) + over:
         unused = [p for p in roster if p in fills]
         cands = unused or [p for p in roster if p not in receives]
+        if not cands:
+            raise ValueError("received players exceed roster capacity")
         worst = min(cands, key=lambda p: _ros_value(ctx, p))
         roster.remove(worst)
         if not unused:
@@ -253,9 +259,14 @@ class TradeEvaluator:
     def baseline(self, team_id: int) -> tuple[list[str], list[str], WindowResult]:
         """A team's comparison roster (open spots filled from free agents), those pickups, and its lineup window."""
         with self._lock:
-            if team_id not in self._baselines:
-                roster, fills = baseline_roster(self.ctx, team_id, self.pool)
-                self._baselines[team_id] = (roster, fills, self._window(team_id, roster) if fills else self.base[team_id])
+            if not self._baselines:
+                claimed = set()
+                baselines = {}
+                for team in sorted(self.ctx.s.teams, key=lambda t: t.id):
+                    roster, fills = baseline_roster(self.ctx, team.id, [p for p in self.pool if p not in claimed])
+                    claimed.update(fills)
+                    baselines[team.id] = (roster, fills, self._window(team.id, roster) if fills else self.base[team.id])
+                self._baselines = baselines
             return self._baselines[team_id]
 
     def package_values(self) -> _PackageValues:
@@ -289,16 +300,16 @@ class TradeEvaluator:
                 self._base_sim = simulate_season(self.ctx, MatchupModel(self.ctx, self._baseline_windows()), n=SIM_RUNS)
             return self._base_sim
 
-    def _side(self, team_id: int, gives: list[str], receives: list[str]) -> tuple[TradeSide, WindowResult, WindowResult]:
+    def _side(self, team_id: int, gives: list[str], receives: list[str], after_pool: list[str], before_pool: list[str]) -> tuple[TradeSide, WindowResult, WindowResult, list[str]]:
         ctx = self.ctx
-        roster, drops, adds = apply_trade(ctx, team_id, gives, receives, self.pool)
+        roster, drops, adds = apply_trade(ctx, team_id, gives, receives, after_pool)
         after = ctx.project_window(roster, team_id=team_id)
         base_roster, fills, before = self.baseline(team_id)
         as_is = before
         # A player who projects below a pickup is worth no more than one: the team could swap him on waivers
         # without trading. So the trade is compared with that swap made, not credited for it.
         weak = [p for p in gives + drops if _ros_value(ctx, p) < self.replacement]
-        swaps = list(zip(weak, _pickups(self.pool, base_roster, len(weak))))
+        swaps = list(zip(weak, _pickups(before_pool, base_roster, len(weak))))
         if swaps:
             out = {p for p, _ in swaps}
             before_roster = [p for p in base_roster if p not in out] + [fa for _, fa in swaps]
@@ -326,7 +337,22 @@ class TradeEvaluator:
         value = lambda ps: sum(self.values[p]["ros_value"] for p in ps)  # noqa: E731
         side.raw_value_delta = (value(set(roster) - set(before_roster)) - value(set(before_roster) - set(roster)))
         side.verdict = _verdict(side.delta_pct)
-        return side, before, after
+        return side, before, after, roster
+    def _trade_sides(self, teams, sends, receives):
+        fills = {team.id: set(self.baseline(team.id)[1]) for team in self.ctx.s.teams}
+        reserved = set().union(*fills.values())
+        after_claimed = set()
+        before_claimed = set(reserved)
+        by_team, before, after = {}, {}, {}
+        for t in sorted(teams):
+            reserved.difference_update(fills[t])
+            after_pool = [p for p in self.pool if p not in reserved and p not in after_claimed]
+            before_pool = [p for p in self.pool if p not in before_claimed]
+            side, before[t], after[t], roster = self._side(t, list(sends[t]), receives[t], after_pool, before_pool)
+            after_claimed.update(set(roster) & set(self.pool))
+            before_claimed.update(fa for _, fa in side.counted_as_pickups)
+            by_team[t] = side
+        return [by_team[t] for t in teams], before, after
 
     def evaluate(self, team_a: int, team_b: int, a_gives: list[str], b_gives: list[str], with_sim: bool = True) -> dict:
         return self.evaluate_multi({team_a: {p: team_b for p in a_gives}, team_b: {p: team_a for p in b_gives}}, with_sim)
@@ -350,16 +376,11 @@ class TradeEvaluator:
         idle = [ctx.s.team(t).name for t in teams if not sends[t] and not receives[t]]
         if len(teams) > 2 and idle:
             raise ValueError(f"{', '.join(idle)} must send or get at least one player")
-        sides: list[TradeSide] = []
-        before: dict[int, WindowResult] = {}
-        after: dict[int, WindowResult] = {}
-        for t in teams:
-            side, before[t], after[t] = self._side(t, list(sends[t]), receives[t])
-            sides.append(side)
+        sides, before, after = self._trade_sides(teams, sends, receives)
         seen = self.seen()
         if seen is not None:
-            for side in sides:
-                s, _, _ = seen._side(side.team_id, list(sends[side.team_id]), receives[side.team_id])
+            seen_sides, _, _ = seen._trade_sides(teams, sends, receives)
+            for side, s in zip(sides, seen_sides):
                 side.seen_delta_pct, side.seen_delta_per_week = s.delta_pct, s.delta_per_week
 
         if with_sim:

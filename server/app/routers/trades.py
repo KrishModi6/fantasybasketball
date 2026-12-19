@@ -120,7 +120,7 @@ async def three_team(team_id: int, a: LeagueAnalysis = Depends(analysis),
         raise HTTPException(422, "Pick another team in this league")
     if len(set(partner_id)) > 2:
         raise HTTPException(422, "Pick up to two other teams")
-    checked: Counter = Counter()
+    checked: Counter = Counter({"3-team": 0})
     rows = await run_in_threadpool(find_three_team_trades, a.ctx, team_id, a.evaluator(), partner_id, checked=checked)
     _name_rows(a, rows)
     for r in rows:

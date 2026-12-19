@@ -1,13 +1,14 @@
 {
   "name": "courtside-desktop",
   "productName": "Courtside",
-  "version": "7.2.1",
+  "version": "7.5.0",
   "description": "Courtside fantasy basketball analytics for macOS and Windows",
   "main": "main.js",
   "author": "Courtside",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
+    "test": "node --test engine-ready.test.js",
     "build:web": "npm --prefix ../web run build",
     "copy:web": "node scripts/copy-web.mjs",
     "build:engine": "node scripts/build-engine.mjs",
@@ -37,6 +38,7 @@
     ],
     "files": [
       "main.js",
+      "engine-ready.js",
       "preload.js",
       "mac-update.js",
       "release-notes.md",

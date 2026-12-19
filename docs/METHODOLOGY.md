@@ -68,7 +68,7 @@ rate = (K · preseason_rate + Σ w_g · stat_g) / (K + Σ w_g · minutes_g)
 
 - `w_g = 0.5^(games_ago / 25)` is the exponential recency weight.
 - Early in a season the sum also includes the player's **last 10 games of last season** (ESPN returns each player's last 20 team games, which reach back across the summer), behind this season's games and at a quarter of the weight: `w_g = 0.25 · 0.5^(games_ago / 25)`. Those games are already part of last season's line in the preseason projection, hence the discount. They fade out as this season's games pile up.
-- From a player's **15th game** this season, last season stops counting: `K` is 0 and last season's games drop out, so rates, minutes per game and game-to-game volatility come from this season's games alone (still recency-weighted). The preseason projection is built from last season's stats, so it drops out too. Availability (share of games played) still comes from the preseason projection. This is a product choice, not the most accurate setting: in the recency backtest below it raised the error at 15 games from 4.11 to 4.86 FP/G (2025‑26) and from 3.61 to 4.38 (2024‑25), and at 35 games by 3-4%.
+- The default no longer drops the prior or carryover at game 15. Their influence falls as current-season evidence accumulates; availability still starts from the preseason projection. In the recency backtest, the former cutoff raised rest-of-season FP/G error at 15 games from 4.11 to 4.86 (2025-26) and 3.61 to 4.38 (2024-25), and at 35 games by 3-4%. These retrospective comparisons do not guarantee future accuracy.
 - `K` is the **prior strength in minutes**, estimated per stat from the ensemble's own backtest errors by method of moments: `K = mean_rate / (Var(actual − projected) − φ · E[rate / minutes])`.
 - φ is the measured overdispersion of game counts relative to Poisson (from 2025‑26 game logs).
 - Established players, with more weighted history, get a stronger prior than young or low-minute players.
@@ -113,7 +113,7 @@ The backtest replays 2023‑24, 2024‑25 and 2025‑26 at six points (7 to 91 d
 | 2024‑25 | 3.92 | 3.79 | −3.3% | −9.5% |
 | 2025‑26 | 4.41 | 4.27 | −3.2% | −5.0% |
 
-The gain is largest after a player's 15th game, when the preseason prior drops out and this season's sample stands alone. Across 5,033 player-dates, each FP/G a player ran above his xFP so far was followed by 0.83 FP/G less over the rest of the season. Of the players 3+ FP/G above xFP, 69% scored less the rest of the way (40% of all players did). Of those 3+ below, 79% scored more (60% of all players). The player list shows xFP/G and luck (FP/G minus xFP/G), and the AI assistant gets both. `scripts/xfp_report.py` prints this season's luck board.
+In this historical backtest, the gain was largest after a player's 15th game, when the former cutoff dropped the preseason prior. Across 5,033 player-dates, each FP/G a player ran above his xFP so far was followed by 0.83 FP/G less over the rest of the season. Of the players 3+ FP/G above xFP, 69% scored less the rest of the way (40% of all players did). Of those 3+ below, 79% scored more (60% of all players). The player list shows xFP/G and luck (FP/G minus xFP/G), and the AI assistant gets both. `scripts/xfp_report.py` prints this season's luck board.
 
 stats.nba.com does not answer cloud hosts (AWS, Azure, GitHub Actions), so tracking is fetched during a league sync on the desktop app or a home server. Each sync downloads only days not already cached. Where NBA.com can't be reached, projections are what they were without xFP.
 
@@ -552,6 +552,7 @@ The same check runs every morning on this season's finished weeks (`scripts/dail
 - **Evaluation.**
   - Both rosters are re-simulated over the rest of the season with the trade applied.
   - Roster size is enforced: a team over the limit drops its lowest-value player (never one it just received), and an open spot is filled by the best healthy free agent. IR slots hold OUT players, plus whoever is already in a team's IR slot: ESPN leaves a player there after he's upgraded to day-to-day, but the team that gets him in a trade can't put him on IR. An injured player a team gets goes in an empty IR slot instead of costing a drop, but never opens a spot for a pickup, and holds the slot only until he's back: then the team drops its lowest-value player from that day (step 4 of Team strength), and the calculation names him and the date. A team already over its limit isn't charged a drop for that by a trade.
+  - Baseline open-spot fills are reserved first in team-ID order; trade-side pickups are then allocated in team-ID order, not actual waiver priority; before and after are separate scenarios. A package that exceeds capacity when only received players remain is rejected.
   - Outputs per team: change in rest-of-season points, per week, this week and in playoff weeks, plus playoff and title odds before and after (3,000-run simulation).
   - Verdict: **advantageous** at ≥ +1% of rest-of-season output, **disadvantageous** at ≤ −1%, otherwise **neutral**.
   - Fairness label: **balanced** if every verdict is neutral (even when every team moves the same way by less than 1%), else **win-win** if every team gains, **lose-lose** if every team loses, otherwise **favors** the team(s) that gain. A balanced trade also says why in plain words: a plain 1-for-1 gives the gap between the two players' FP/G and expected games, and any trade with more players, or a drop or pickup, says only that no team moves 1% after positions, schedules and roster spots, because comparing players would credit the wrong thing. Partner acceptance likelihood is a logistic curve in their % change, on the worse for them of Courtside's projection and the season numbers they see (below).
@@ -563,6 +564,8 @@ The same check runs every morning on this season's finished weeks (`scripts/dail
   - Targeted results rank by your projected gain. A close alternative needs comparable player value and the same improvement for your lineup. It can miss the partner's lineup threshold by at most 0.4 percentage points.
 
 ## 7. Valuation measures
+
+Rest-of-season games and points are bounded by the league's remaining fantasy scoring periods; a waiver-held pickup contributes only from its eligible first day.
 
 - **Points leagues.** Rest-of-season value = FP/G × expected games, with a player's first games of the season and first games back from an absence each counted at its opening and return dips (§1.5.2). VORP uses the replacement level: the median FP/G of the five best healthy free agents in *your* league.
 - **Category leagues.** G-scores [8]: `(x − μ) / √(σ² + τ²/G)`, where σ is the spread of per-game means across rosterable players and τ² is the per-game variance (overdispersed Poisson; binomial for percentages). G ≈ 3.5 games per week. Percentages use volume-weighted impact: makes − attempts × league %.

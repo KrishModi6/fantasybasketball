@@ -86,16 +86,19 @@ class MatchupModel:
     def __init__(self, ctx: AnalysisContext, results: dict[int, WindowResult]):
         self.ctx = ctx
         self.results = results
-        # Points already scored in an undecided week: this week's so far, or the final score of a week that's
-        # over but has no result in the league yet (which then decides it).
+        # Points or category stats already accrued in an undecided matchup period.
         self.partial: dict[tuple[int, int], float] = {}
+        self.partial_stats: dict[tuple[int, int], dict[str, float]] = {}
         cur = ctx.s.current_matchup_period
-        if ctx.is_points:
-            for m in ctx.s.matchups:
-                if m.matchup_period <= cur and m.winner == "UNDECIDED":
+        for m in ctx.s.matchups:
+            if m.matchup_period <= cur and m.winner == "UNDECIDED":
+                if ctx.is_points:
                     self.partial[(m.home_team_id, m.matchup_period)] = m.home_score
                     if m.away_team_id is not None:
                         self.partial[(m.away_team_id, m.matchup_period)] = m.away_score
+                self.partial_stats[(m.home_team_id, m.matchup_period)] = dict(m.home_stats)
+                if m.away_team_id is not None:
+                    self.partial_stats[(m.away_team_id, m.matchup_period)] = dict(m.away_stats)
 
     def parts(self, team_id: int, mp: int) -> tuple[float, float, float]:
         """A week's score in two parts, and its variance: the points still to come (projected) and the points
@@ -111,25 +114,37 @@ class MatchupModel:
         cats = self.ctx.scoring.categories
         sa = self.results[a].stats_by_mp.get(mp, {})
         sb = self.results[b].stats_by_mp.get(mp, {})
+        acc_a = self.partial_stats.get((a, mp), {})
+        acc_b = self.partial_stats.get((b, mp), {})
         va = self.results[a].stat_var_by_mp.get(mp, {})
         vb = self.results[b].stat_var_by_mp.get(mp, {})
         out = {}
         for c in cats:
             if c in RATIO_STATS:
                 num, den = RATIO_STATS[c]
-                ma, aa = _made(sa, num), sa.get(den, 0.0)
-                mb, ab = _made(sb, num), sb.get(den, 0.0)
+                future_aa, future_ab = sa.get(den, 0.0), sb.get(den, 0.0)
+                aa, ab = future_aa + acc_a.get(den, 0.0), future_ab + acc_b.get(den, 0.0)
+                ma, mb = _made(sa, num) + _made(acc_a, num), _made(sb, num) + _made(acc_b, num)
                 if aa <= 0 or ab <= 0:
                     out[c] = 0.5
                     continue
                 pa, pb = ma / aa, mb / ab
-                # Delta method: Var(M/A) ~ Var(M)/A^2 + p^2 Var(A)/A^2 - 2p Cov/A^2 (binomial makes given attempts)
-                var_a = (aa * pa * (1 - pa) + 0.15 * va.get(den, aa) * pa * pa) / aa ** 2
-                var_b = (ab * pb * (1 - pb) + 0.15 * vb.get(den, ab) * pb * pb) / ab ** 2
+                # Accrued attempts are fixed; only the remaining games contribute variance.
+                p_future_a = _made(sa, num) / future_aa if future_aa > 0 else pa
+                p_future_b = _made(sb, num) / future_ab if future_ab > 0 else pb
+                def shot_variance(stats, attempts, p):
+                    if num != "EFGM": return attempts * max(p * (1 - p), 0.0)
+                    if attempts <= 0: return 0.0
+                    fg = min(max(stats.get("FGM", 0.0), 0.0), attempts)
+                    threes = min(max(stats.get("3PM", 0.0), 0.0), fg)
+                    return max(fg + 1.25 * threes - (fg + 0.5 * threes) ** 2 / attempts, 0.0)
+                var_a = (shot_variance(sa, future_aa, p_future_a) + 0.15 * va.get(den, future_aa) * pa * pa) / aa ** 2
+                var_b = (shot_variance(sb, future_ab, p_future_b) + 0.15 * vb.get(den, future_ab) * pb * pb) / ab ** 2
                 z = (pa - pb) / math.sqrt(max(var_a + var_b, 1e-9))
             else:
-                key = c
-                z = (sa.get(key, 0.0) - sb.get(key, 0.0)) / math.sqrt(max(va.get(key, 0.0) + vb.get(key, 0.0), 1e-6))
+                mean_a = sa.get(c, 0.0) + acc_a.get(c, 0.0)
+                mean_b = sb.get(c, 0.0) + acc_b.get(c, 0.0)
+                z = (mean_a - mean_b) / math.sqrt(max(va.get(c, 0.0) + vb.get(c, 0.0), 1e-6))
                 if c in LOWER_IS_BETTER:
                     z = -z
             out[c] = normal_cdf(z)

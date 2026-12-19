@@ -1,6 +1,11 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.2.1
+## What's new in 7.5.0
+
+- **More stable projections.** The in-season prior no longer vanishes at 15 games; historical recency backtests favored keeping it. Teammate availability remains part of the projection, and weekly stream suggestions leave the baseline rest-of-season projection unchanged.
+- **Search and reliability.** Search is more visible in the top bar. Trade and matchup edge cases, session recovery, storage errors and desktop startup handling have been hardened.
+
+## In 7.2.1
 
 - **The original Assistant quick questions are back.** Choose **Review completed trades** for lineup impact, votes, and rulings, or **Power rankings blurbs** for a line of friendly trash talk about every team. **Rankings recap** gives you the straight rundown, and suggested follow-ups are still available in your chats.
 - **See the details behind each win-chance point.** Hover or tap a point in **Matchups** to see when it was recorded, both teams' win odds, and the score. You can also focus the chart and use the arrow keys.
