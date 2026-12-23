@@ -16,7 +16,15 @@
 
 It also runs as a website (mobile-friendly, installable as a PWA) from the same code, for a league that wants one shared server.
 
----
+## Why Courtside?
+
+| Workflow | Courtside | Do-it-yourself spreadsheet |
+|---|---|---|
+| League data | Connect ESPN or import a CSV | Enter or import and maintain data yourself |
+| Trades | Re-simulate rosters and season outcomes | Build and maintain comparison formulas |
+| Matchups | Simulated weekly odds and lineup tools | Depends on your workbook and data |
+
+Courtside is a decision aid, not a guarantee of outcomes. CSV imports are snapshots rather than live links.
 
 ## Set up your league
 
