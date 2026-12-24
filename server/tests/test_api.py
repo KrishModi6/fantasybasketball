@@ -70,6 +70,9 @@ def test_full_flow(client):
 
     pl = client.get(f"/api/leagues/{lid}/players?status=fa&limit=20", headers=owner).json()
     assert pl["players"] and all(p["fantasy_team_id"] is None for p in pl["players"])
+    # Sorted by what they're projected for over the next 7 days, absences counted.
+    week = [p["week_fp_pg"] for p in client.get(f"/api/leagues/{lid}/players?sort=week_fp_pg&limit=30", headers=owner).json()["players"]]
+    assert all(x is not None for x in week) and week == sorted(week, reverse=True)
     pid = pl["players"][0]["id"]
     det = client.get(f"/api/leagues/{lid}/players/{pid}", headers=owner).json()
     assert det["sources"] and "explanation" in det

@@ -23,7 +23,11 @@ ESPN_STAT_IDS: dict[int, str] = {
     19: "FG%", 20: "FT%", 21: "3P%", 22: "EFG%", 23: "FGMI", 24: "FTMI", 25: "3PMI",
     37: "DD", 38: "TD", 39: "QD", 40: "MIN", 41: "GS", 42: "GP",
 }
-STAT_KEY_TO_ESPN = {v: k for k, v in ESPN_STAT_IDS.items()}
+# Stats a league can score that nothing here projects, in words.
+UNMODELLED_STATS = {
+    "EJ": "ejections", "FF": "flagrant fouls", "TF": "technical fouls", "DQ": "disqualifications",
+    "QD": "quadruple-doubles", "GS": "games started", "GP": "games played", "MIN": "minutes",
+}
 
 # Derived stats that can appear in scoring settings and how to compute them
 # from the counting stats above.
@@ -63,6 +67,7 @@ SLOT_ELIGIBILITY: dict[str, set[str]] = {
     "UT": set(BASE_POSITIONS), "BE": set(BASE_POSITIONS), "IR": set(BASE_POSITIONS),
 }
 NON_STARTING_SLOTS = {"BE", "IR"}
+IR_STATUSES = ("OUT", "INJURY_RESERVE")  # injury statuses ESPN lets a team put in an IR slot
 
 # ESPN defaultPositionId -> position.
 ESPN_DEFAULT_POSITION = {1: "PG", 2: "SG", 3: "SF", 4: "PF", 5: "C", 6: "G", 7: "F", 8: "UT"}

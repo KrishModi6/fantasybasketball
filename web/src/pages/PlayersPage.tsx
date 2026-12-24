@@ -14,6 +14,7 @@ const COLUMNS: { key: string; label: string; term: TermKey; hideSm?: boolean }[]
   { key: "ros_value", label: "ROS", term: "ros" },
   { key: "vorp", label: "Over repl.", term: "over_repl", hideSm: true },
   { key: "games_next7", label: "Next 7", term: "next7" },
+  { key: "week_fp_pg", label: "Next 7 FP/G", term: "week_fp_pg", hideSm: true },
   { key: "mpg", label: "MPG", term: "mpg", hideSm: true },
   { key: "season_fp_pg", label: "Season", term: "season", hideSm: true },
   { key: "recent_fp_pg", label: "Last 10", term: "last10", hideSm: true },
@@ -106,6 +107,7 @@ export default function PlayersPage() {
                     <td className="n">{fmt0(p.ros_value)}</td>
                     <td className="n hide-sm"><Delta value={p.vorp} digits={0} /></td>
                     <td className="n">{fmt1(p.games_next7)}</td>
+                    <td className="n hide-sm">{fmt1(p.week_fp_pg)}</td>
                     <td className="n hide-sm">{fmt1(p.mpg)}</td>
                     <td className="n hide-sm">{fmt1(p.season_fp_pg)}</td>
                     <td className="n hide-sm">{fmt1(p.recent_fp_pg)}</td>

@@ -177,8 +177,8 @@ export function OddsLine<T extends { key: string; t: number; v: number }>({
   };
 
   return (
-    <div className="row" style={{ alignItems: "stretch", gap: 6 }}>
-      <div className="tiny muted num" aria-hidden="true" style={{ position: "relative", width: 30, flex: "none" }}>
+    <div className="row" style={{ alignItems: "flex-start", gap: 6 }}>
+      <div className="tiny muted num" aria-hidden="true" style={{ position: "relative", width: 30, height, flex: "none" }}>
         <span style={{ position: "absolute", right: 0, top: 0 }}>100%</span>
         <span style={{ position: "absolute", right: 0, top: "50%", transform: "translateY(-50%)" }}>50%</span>
         <span style={{ position: "absolute", right: 0, bottom: 0 }}>0%</span>

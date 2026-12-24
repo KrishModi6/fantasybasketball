@@ -14,10 +14,11 @@ Every source produces the same provider-neutral `LeagueSnapshot` (`server/fbb/mo
 Uses ESPN's v3 fantasy API, the JSON the ESPN website itself loads. It isn't officially documented, so parsing is defensive and pinned by tests.
 
 - **League:** `lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons/{season}/segments/0/leagues/{id}`, with views `mSettings`, `mTeam`, `mRoster`, `mMatchupScore`, `mStatus`. From these we read:
-  - settings (scoring items, lineup slot counts, matchup periods, playoffs, acquisition limit, trade deadline);
-  - teams, owners and records;
+  - settings (scoring type and items, lineup slot counts, matchup periods, playoffs and their seeding tiebreaker, acquisition limit, waiver period, trade deadline);
+  - teams, owners, records and the pickups each has made this matchup;
   - rosters and lineup slots;
   - the matchup schedule and scores.
+- **Scoring types:** head-to-head points, each category and most categories are modelled. Rotisserie and total-points leagues load, and League settings says what isn't modelled there. It also lists any scored stat the projections leave out (ejections, technical fouls and the like), so nothing is dropped silently.
 - **Players:** `view=kona_player_info` with an `X-Fantasy-Filter` header: the top ~650 players by ownership, with season totals for this and last season, ESPN's projection, and the last 20 game logs.
 - **NBA schedule:** `/seasons/{season}?view=proTeamSchedules_wl`, games per team per scoring period (day).
 - **Injuries and news:** `site.api.espn.com/apis/site/v2/sports/basketball/nba/injuries` and `/news`.

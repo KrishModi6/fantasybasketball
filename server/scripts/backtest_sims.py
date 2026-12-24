@@ -14,14 +14,15 @@ leaving 47 players), and asks the app's own code the questions it answers in the
 Nothing looks ahead. Projections at each week's start come from the engine's own in-season update fed
 only the games before that day, on top of out-of-sample preseason projections (scripts/backtest_recency.py
 refits the ML model on earlier seasons). ESPN's injury reports aren't kept for past seasons, so a player
-who has missed his team's last k games is expected to miss as many more as players who had missed k in
-a row did on average in the other seasons (absence_table). xFP isn't used (no week-by-week tracking).
+who has missed his team's last k games comes back as players who had missed k in a row did in the other
+seasons (absence_table). xFP isn't used (no week-by-week tracking).
 
 Leagues: managers snake-draft 13 players by preseason projection with a little noise each, keep a
 lineup-able roster, put a long-term injured player on IR, and each week pick up the best free agents
-when someone is hurt or clearly outplayed. Every week each manager starts the lineup with the highest
-expected points and, when a starter sits, the best bench player who plays fills in: the simulator's own
-lineup rule, applied to the real box scores, gives the real score.
+when someone is hurt or clearly outplayed. A team's real score comes from the real box scores: each day its
+manager, who knows who's playing, starts the best lineup by the week's projections (real_score). That rule
+is the same for every setting and version tested. Scored on lineups planned by the version under test, one
+that expects more injured players back also fields more of them, and the two aren't asked the same question.
 
 Variance settings (CONFIGS) are the knobs in fbb/context.py, fbb/matchup_sim.py and fbb/strength.py.
 
@@ -44,6 +45,7 @@ import math
 import sys
 import time
 from array import array
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -55,10 +57,12 @@ sys.path.insert(0, str(ROOT))
 import fbb.context as C  # noqa: E402
 import fbb.matchup_sim as MS  # noqa: E402
 import fbb.strength as ST  # noqa: E402
+from fbb.boxscore import stat_vector  # noqa: E402
 from fbb.context import AnalysisContext  # noqa: E402
 from fbb.lineup import SlotModel, solve_day  # noqa: E402
+from fbb.rosters import season_windows  # noqa: E402
 from fbb.models import (  # noqa: E402
-    FantasyTeam, LeagueSettings, LeagueSnapshot, Matchup, Player, ProSchedule, RosterEntry, ScoringSettings,
+    FantasyTeam, GameLog, LeagueSettings, LeagueSnapshot, Matchup, Player, ProSchedule, RosterEntry, ScoringSettings,
 )
 from fbb.projections import PlayerProjection  # noqa: E402
 from fbb.schedule import build_matchup_periods  # noqa: E402
@@ -179,6 +183,12 @@ def opening_absences(season: int) -> np.ndarray:
     return np.array(spells or [0])
 
 
+def back_by(spells: np.ndarray, games: int = 82) -> list[float]:
+    """The chance that a player who'd miss one of ``spells`` more games is back by his team's next one, the one after
+    that, and so on (PlayerProjection.chance_back)."""
+    return [round(float(np.mean(spells <= k)), 4) for k in range(games)]
+
+
 def injury_status(games_out: float) -> str:
     """The ESPN status that goes with an expected absence (it sets team minutes and IR moves)."""
     if games_out >= 6:
@@ -194,7 +204,7 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
     import fbb.projections as P
     from fbb.connectors.espn import EspnClient, parse_pro_schedule
     from fbb.history import CACHE_DIR, load_history
-    from fbb.models import GameLog, SeasonLine
+    from fbb.models import SeasonLine
     from fbb.xfp import EASTERN
     from scripts.backtest_recency import closing_games, preseason, season_logs
 
@@ -240,8 +250,8 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
     pids = set(logs) | never
     pre = preseason(season, pids)
     pids = sorted(p for p in pids if p in pre)
-    absence = absence_table(season)
-    opening = opening_absences(season)
+    spells = [opening_absences(season)] + absence_table(season)[1:]
+    absences = [back_by(s) for s in spells]
 
     def season_team(pid: str) -> str:
         if logs.get(pid):
@@ -258,8 +268,7 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
             break
         start = days[0]
         players = {}
-        out: dict[str, float] = {}
-        status: dict[str, str] = {}
+        away: dict[str, int | None] = {}  # who's out -> team games he has missed so far
         for pid in pids:
             seen = [g for g in logs.get(pid, []) if g["period"] < start]
             team = seen[-1]["team"] if seen else season_team(pid)
@@ -269,23 +278,14 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
                 if p in played:
                     break
                 missed += 1
-            # The engine sits a player for his first games_out games. A long absence is its whole expected
-            # length; a short one, the games he's expected to miss this week (half of one-game absences end
-            # with the next game, but the few long injuries would otherwise bench everyone who rested one).
-            rem = absence[min(missed, MAX_MISSED)]
-            week_games = sum(1 for d in team_days.get(team, ()) if start <= d <= days[-1])
-            status[pid] = injury_status(float(rem.mean())) if missed else "ACTIVE"
-            out[pid] = 0.0 if not missed else (float(rem.mean()) if status[pid] == "INJURY_RESERVE"
-                                               else float(np.minimum(rem, week_games).mean()))
+            away[pid] = min(missed, MAX_MISSED) if missed else None
             # Before his team's opener nobody has missed a game yet, but the injury report already says who will.
-            # A player who missed the opener stands for one it listed: out from the start, as long as such
-            # absences lasted in the other seasons. Only this week's games count, since nothing reads the
-            # absence's length before week 2's moves. Without this, week 1's players out from the start were
+            # A player who missed the opener stands for one it listed: out from the start, for as long as such
+            # absences lasted in the other seasons. Without this, week 1's players out from the start were
             # simulated to play 2,740 games in synthetic leagues and played 263: 4% too many starts.
             tdays = sorted(team_days.get(team, ()))
             if tdays and tdays[0] >= start and tdays[0] not in {g["period"] for g in logs.get(pid, [])}:
-                status[pid] = injury_status(float(opening.mean()))
-                out[pid] = float(np.minimum(opening, week_games).mean())
+                away[pid] = 0
             stats: dict[str, float] = {}
             for g in seen:
                 for k, v in g["stats"].items():
@@ -294,7 +294,8 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
                              stats=stats) if seen else None
             players[pid] = Player(
                 id=pid, name=ds.names.get(pid, pid), pro_team=team, positions=positions(pid),
-                injury_status=status[pid], first_season=ds.first_season(pid, season) or season,
+                injury_status="ACTIVE" if away[pid] is None else injury_status(float(spells[away[pid]].mean())),
+                first_season=ds.first_season(pid, season) or season,
                 history=[h for h in ds.lines.get(pid, []) if h.season < season], current=cur,
                 recent_games=[GameLog(**g) for g in closing.get(pid, []) + seen],
             )
@@ -303,11 +304,9 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
         engine = P.ProjectionEngine(snap)
         engine._preseason = lambda _players: pre  # out-of-sample preseason, nothing from this season
         proj = engine.project_all()
-        for pid, pr in proj.items():  # instead of the status's default games missed
-            pr.games_out = out[pid]
         proj_out[mp] = {pid: {
             "team": players[pid].pro_team, "status": players[pid].injury_status, "mpg": pr.mpg,
-            "availability": pr.availability, "games_out": pr.games_out, "fp_pg": pr.fp_pg, "fp_sd": pr.fp_sd,
+            "availability": pr.availability, "away": away[pid], "fp_pg": pr.fp_pg, "fp_sd": pr.fp_sd,
             "gp": pr.games_played, "missed": pr.games_missed, "back_from": pr.back_from, "back": pr.games_back,
             "rookie": "rookie" in pr.flags, "rookie_minutes_dip": pr.rookie_minutes_dip,
             "second_year_dip": pr.second_year_dip, "climb": pr.climb,
@@ -320,12 +319,15 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
         "season": season, "first": first, "live": live, "weeks": weeks,
         "dates": {p: d.isoformat() for p, d in dates.items()},
         "games": {p: sorted(t) for p, t in games_by_day.items()},
-        "matchup_periods": mps,
+        "matchup_periods": mps, "absences": absences,
         "players": {pid: {"name": ds.names.get(pid, pid), "positions": positions(pid)} for pid in pids},
         "proj": proj_out,
         # Real fantasy points by day, for games actually played.
         "actual": {pid: {g["period"]: round(fp(g["stats"]), 2) for g in logs.get(pid, []) if g["minutes"] > 0}
                    for pid in pids},
+        # The same games as box scores, in fbb.boxscore.STATS order, for category leagues.
+        "box": {pid: {g["period"]: [round(float(x), 2) for x in stat_vector(g["stats"])]
+                      for g in logs.get(pid, []) if g["minutes"] > 0} for pid in pids},
     }
     INPUTS.mkdir(parents=True, exist_ok=True)
     path = INPUTS / f"inputs_{season}{tag}.json.gz"
@@ -335,6 +337,9 @@ def prepare(season: int, tag: str = "", live: bool = False) -> Path | None:
 
 
 # -- one league-season (runs anywhere: numpy + pydantic + fbb) -----------------------------------------
+
+RECENT_DAYS = 45  # ESPN sends each player's last 20 team games
+
 
 class Season:
     """A season's inputs turned into the engine's objects once, shared by every league."""
@@ -352,14 +357,26 @@ class Season:
                                        matchup_periods=self.mps)
         self.info = raw["players"]
         self.actual = {pid: {int(p): v for p, v in d.items()} for pid, d in raw["actual"].items()}
+        self.box = {pid: {int(p): np.array(v) for p, v in d.items()} for pid, d in raw.get("box", {}).items()}
         self.proj: dict[int, dict[str, PlayerProjection]] = {}
         self.players: dict[int, dict[str, Player]] = {}
         self.status: dict[int, dict[str, str]] = {}
-        for mp, rows in raw["proj"].items():
-            mp = int(mp)
+        by_week = {int(mp): rows for mp, rows in raw["proj"].items()}
+
+        def team_on(pid: str, day: int) -> str:
+            """Who he played for on a day before some week: each week's row has the team of his last game before it."""
+            return next(rows[pid]["team"] for mp, rows in sorted(by_week.items()) if self.mps[mp][0] > day and pid in rows)
+
+        for mp, rows in by_week.items():
+            left = Counter(t for p, teams in self.schedule.games.items()
+                           if self.mps[mp][0] <= p <= self.mps[max(self.mps)][-1] for t in teams)
+            back = {pid: raw["absences"][r["away"]][: left[r["team"]]] if r.get("away") is not None else []
+                    for pid, r in rows.items()}
             self.proj[mp] = {pid: PlayerProjection(
                 player_id=pid, name=self.info[pid]["name"], pro_team=r["team"], positions=self.info[pid]["positions"],
-                mpg=r["mpg"], availability=r["availability"], games_out=r["games_out"], per_game=r["per_game"],
+                mpg=r["mpg"], availability=r["availability"], per_game=r["per_game"],
+                # Inputs prepared before players came back gradually have a number of games to miss instead.
+                games_out=float(sum(b < 0.5 for b in back[pid])) or r.get("games_out", 0.0), chance_back=back[pid],
                 fp_pg=r["fp_pg"], fp_sd=r["fp_sd"], preseason_fp_pg=r["fp_pg"], season_fp_pg=None,
                 # Inputs prepared before the opening and return dips have no games played or absences: no dips.
                 recent_fp_pg=None, games_played=r.get("gp", 10**6), games_missed=r.get("missed", 0),
@@ -367,9 +384,14 @@ class Season:
                 flags=["rookie"] if r.get("rookie") else [], rookie_minutes_dip=r.get("rookie_minutes_dip", 1.0),
                 second_year_dip=r.get("second_year_dip", 0.0), climb=r.get("climb", 0.0))
                 for pid, r in rows.items()}
-            self.players[mp] = {pid: Player(id=pid, name=self.info[pid]["name"], pro_team=r["team"],
-                                            positions=self.info[pid]["positions"], injury_status=r["status"])
-                                for pid, r in rows.items()}
+            # The days he played lately and for whom, which tell the teammate factor who was missing from them.
+            start = self.mps[mp][0]
+            self.players[mp] = {pid: Player(
+                id=pid, name=self.info[pid]["name"], pro_team=r["team"], positions=self.info[pid]["positions"],
+                injury_status=r["status"], recent_games=[
+                    GameLog(season=self.season, period=d, team=team_on(pid, d), minutes=1.0, stats={})
+                    for d in sorted(self.actual.get(pid, {})) if start - RECENT_DAYS <= d < start])
+                for pid, r in rows.items()}
             self.status[mp] = {pid: r["status"] for pid, r in rows.items()}
         self.slots = SlotModel(self.settings.roster_slots)
         self.mask = {pid: self.slots.mask_for([], v["positions"]) for pid, v in self.info.items()}
@@ -395,8 +417,8 @@ def _value(season: Season, mp: int, pid: str, horizon: int = 14) -> float:
     pr = season.proj[mp][pid]
     start = season.mps[mp][0]
     days = [p for p in range(start, start + horizon) if pr.pro_team in season.schedule.games.get(p, ())]
-    games = max(0.0, len(days) - pr.games_out) * pr.availability
-    return pr.fp_pg * games
+    games = sum(pr.chance_back[: len(days)]) if pr.chance_back else max(0.0, len(days) - pr.games_out)
+    return pr.fp_pg * games * pr.availability
 
 
 def _fills_lineup(season: Season, roster: list[str], extra: int) -> bool:
@@ -466,26 +488,32 @@ def manage(season: Season, mp: int, rosters, ir, rng: np.random.Generator) -> No
             adds += 1
 
 
-def real_score(season: Season, players, plans) -> tuple[float, float]:
-    """The score a lineup plan really produced: the simulator's lineup rule on the real box scores."""
-    total = starts = 0.0
-    for day in plans:
-        plays = [day.period in season.actual.get(players[i].pid, {}) for i in day.cands]
-        use = [False] * len(day.cands)
-        for pos, _ in day.starters:
-            use[pos] = plays[pos]
-        for pos, j in day.starters:
-            if plays[pos]:
-                continue
-            for b in day.fill_order[j]:
-                if plays[b] and not use[b]:
-                    use[b] = True
-                    break
-        for pos, i in enumerate(day.cands):
-            if use[pos]:
-                total += season.actual[players[i].pid][day.period]
-                starts += 1
+def real_score(season: Season, roster: list[str], on_ir: set[str], days: list[int], value: dict[str, float],
+               actual=None) -> tuple[float, int]:
+    """What a roster really put up over ``days``, and in how many starts. Every day the best lineup of the players who
+    play, by ``value`` a game. A player ``on_ir`` comes back with his first game, and if that makes one too many the
+    least valuable goes. ``actual`` totals something else by player and day, such as whole box scores (Season.box)."""
+    actual = season.actual if actual is None else actual
+    spots = sum(n for code, n in season.settings.roster_slots.items() if code != "IR")
+    here, away = [p for p in roster if p not in on_ir], set(on_ir)
+    total, starts = 0.0, 0
+    for day in days:
+        here += [p for p in away if day in season.actual.get(p, ())]
+        away -= set(here)
+        here = sorted(here, key=lambda p: -value[p])[:spots]
+        # Ranked by place, so a player worth nothing still starts when a slot is open.
+        plays = [(p, len(here) - i, season.mask[p]) for i, p in enumerate(here) if day in season.actual.get(p, ())]
+        lineup = solve_day(plays, season.slots.n)
+        total = total + sum(actual[p][day] for p in lineup)
+        starts += len(lineup)
     return total, starts
+
+
+def real_week(season: Season, mp: int, rosters: dict[int, list[str]], ir: dict[int, str | None]) -> dict[int, tuple[float, int]]:
+    """Every team's real score and starts in a week, its lineups set by the base projections."""
+    value = {pid: pr.fp_pg for pid, pr in season.proj[mp].items()}
+    return {tid: real_score(season, roster + ([ir[tid]] if ir[tid] else []), {ir[tid]} - {None}, season.mps[mp], value)
+            for tid, roster in rosters.items()}
 
 
 def round_robin_schedule() -> list[tuple[int, int, int]]:
@@ -495,7 +523,7 @@ def round_robin_schedule() -> list[tuple[int, int, int]]:
 
 def run_league(season: Season, league: int, configs: list[str] | None = None) -> dict:
     """One synthetic league through a whole season, or a live one through its last finished week.
-    Returns forecast rows and the real outcome. The first config's lineups decide the real results."""
+    Returns forecast rows and the real outcome."""
     configs = list(configs or STUDY)
     rng = np.random.default_rng([season.season, league])
     rosters = draft(season, rng)
@@ -511,7 +539,7 @@ def run_league(season: Season, league: int, configs: list[str] | None = None) ->
             manage(season, mp, rosters, ir, rng)
         snap = season.snapshot(mp, rosters, ir, records, schedule, results)
         games = [(a, b) for m, a, b in schedule if m == mp]
-        real = {}
+        real = real_week(season, mp, rosters, ir)
         for cfg in configs:
             apply_config(CONFIGS[cfg])
             # Managers draft and move by the base projections, so every config forecasts the same matchups.
@@ -521,12 +549,11 @@ def run_league(season: Season, league: int, configs: list[str] | None = None) ->
                 sim = MS.MatchupSimulator(ctx, seed=hash((season.season, league, mp, a)) % 2**32)
                 side = []
                 for tid in (a, b):
-                    players, plans = sim._plan(ctx.team_roster(tid), days, set())
-                    totals, _, starts, _, _ = sim._simulate_team(players, plans, APP_N_SIMS if cfg == "app" else N_SIMS)
-                    score = totals @ w_fp
-                    actual, real_starts = real_score(season, players, plans)
-                    win = ctx.project_window(ctx.team_roster(tid), days)
-                    side.append((tid, score, actual, float(starts.sum()), real_starts, win))
+                    players, plans = sim._plan(ctx.team_roster(tid), days, set(), tid)
+                    totals, _, starts, _, _ = sim._simulate_team(players, plans, APP_N_SIMS if cfg == "app" else N_SIMS,
+                                                                   ctx.late_week_cv(mp))
+                    win = ctx.project_window(ctx.team_roster(tid), days, team_id=tid)
+                    side.append((tid, totals @ w_fp, real[tid][0], float(starts.sum()), real[tid][1], win))
                 (ta, sa, xa, ea, ra, wa), (tb, sb, xb, eb, rb, wb) = side
                 p_norm = ST.MatchupModel(ctx, {ta: wa, tb: wb}).p_win(ta, tb, mp)
                 margin = sa - sb
@@ -541,12 +568,11 @@ def run_league(season: Season, league: int, configs: list[str] | None = None) ->
                                 f"norm_mean_{tag}": w.by_mp.get(mp, [0, 0])[0], f"norm_sd_{tag}": math.sqrt(w.by_mp.get(mp, [0, 0])[1]),
                                 f"starts_{tag}": e, f"real_starts_{tag}": r})
                 weekly.append(row)
-                if cfg == configs[0]:
-                    real[(a, b)] = (xa, xb)
             if mp in CHECKPOINTS and not season.live:
                 odds.extend(_season_odds(season, ctx, cfg, mp, league))
         apply_config({})
-        for (a, b), (xa, xb) in real.items():
+        for a, b in games:
+            xa, xb = real[a][0], real[b][0]
             res = "HOME" if xa > xb else ("AWAY" if xb > xa else "TIE")
             results[(mp, a)] = res
             points_for[a] += xa
@@ -561,15 +587,9 @@ def run_league(season: Season, league: int, configs: list[str] | None = None) ->
     finalists = []
     for mp, pairs in ((REG_WEEKS + 1, [(seeds[0], seeds[3]), (seeds[1], seeds[2])]), (REG_WEEKS + 2, None)):
         manage(season, mp, rosters, ir, rng)
-        snap = season.snapshot(mp, rosters, ir, records, schedule, results)
-        ctx = AnalysisContext(snap, season.proj[mp])
-        sim = MS.MatchupSimulator(ctx, seed=0)
+        real = real_week(season, mp, rosters, ir)
         pairs = pairs or [tuple(finalists)]
-        winners = []
-        for a, b in pairs:
-            xa = real_score(season, *sim._plan(ctx.team_roster(a), ctx.matchup_days(mp), set()))[0]
-            xb = real_score(season, *sim._plan(ctx.team_roster(b), ctx.matchup_days(mp), set()))[0]
-            winners.append(a if xa >= xb else b)
+        winners = [a if real[a][0] >= real[b][0] else b for a, b in pairs]
         finalists = winners
         champion = winners[0] if len(winners) == 1 else None
     return {"season": season.season, "league": league, "weekly": weekly, "odds": odds,
@@ -577,14 +597,12 @@ def run_league(season: Season, league: int, configs: list[str] | None = None) ->
 
 
 def _season_odds(season: Season, ctx: AnalysisContext, cfg: str, mp: int, league: int) -> list[dict]:
-    results = ST.team_windows(ctx)
+    results = season_windows(ctx)
     mm = ST.MatchupModel(ctx, results)
-    future = [m for m in ctx.remaining_mps(include_playoffs=False) if m > mp] or [mp]
-    ppw = {tid: float(np.mean([results[tid].by_mp.get(m, [0, 0])[0] for m in future])) for tid in results}
     rows = []
     for scv in SEASON_CVS:
         ST.SEASON_TEAM_CV = scv
-        sim = ST.simulate_season(ctx, mm, n=N_SEASON_SIMS, seed=hash((season.season, league, mp)) % 2**32, ppw=ppw)
+        sim = ST.simulate_season(ctx, mm, n=N_SEASON_SIMS, seed=hash((season.season, league, mp)) % 2**32)
         for tid, r in sim.items():
             rows.append({"cfg": cfg, "season_cv": scv, "mp": mp, "team": tid, "playoff": r["playoff_odds"],
                          "title": r["title_odds"], "proj_wins": r["proj_wins"]})
@@ -851,6 +869,7 @@ def main() -> None:
     p = sub.add_parser("prepare")
     p.add_argument("--season", type=int, action="append")
     p.add_argument("--tag", default="", help="suffix for the inputs file, e.g. _teamfix")
+    p.add_argument("--live", action="store_true", help="the season in progress, up to its last finished week")
     r = sub.add_parser("run")
     r.add_argument("--season", type=int, required=True)
     r.add_argument("--leagues", default="0")
@@ -862,9 +881,11 @@ def main() -> None:
     rep.add_argument("--json", type=Path)
     args = ap.parse_args()
     if args.cmd == "prepare":
-        for season in args.season or SEASONS:
+        from fbb.xfp import current_season
+
+        for season in args.season or ([current_season()] if args.live else SEASONS):
             t = time.time()
-            print(f"wrote {prepare(season, args.tag)} in {time.time() - t:.0f}s", flush=True)
+            print(f"wrote {prepare(season, args.tag, args.live)} in {time.time() - t:.0f}s", flush=True)
     elif args.cmd == "run":
         season = load_season(args.season)
         args.out.mkdir(parents=True, exist_ok=True)

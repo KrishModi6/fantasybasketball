@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 
 import pytest
@@ -29,6 +30,15 @@ os.environ.setdefault("FBB_DATABASE_URL", f"sqlite:///{_tmp}/test.db")
 
 from factories import make_snapshot
 from fbb.models import LeagueSnapshot
+
+
+@pytest.fixture(autouse=True)
+def no_optional_downloads(monkeypatch):
+    """A refresh's extras (NBA.com shot tracking, ESPN player ages) stay off: tests that want them fake them, and
+    waiting for the real ones took half a minute a refresh."""
+    if sync := sys.modules.get("app.services.sync"):
+        monkeypatch.setattr(sync, "fetch_missing_bios", lambda *a, **k: 0)
+        monkeypatch.setattr(sync, "attach_tracking", lambda *a, **k: 0)
 
 
 @pytest.fixture

@@ -1,6 +1,20 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.2.2
+## What's new in 7.4.0
+
+- **Projections account for who is out.** When a teammate sits, his minutes now go mostly to players at his position, and more to small roles than to big ones. Over 57,705 real games, players with 20 to 30% of their team missing had scored 8% more than the old projection said. Now the gap is under 1%.
+- **Injured players come back gradually.** ESPN's return date is the first day a player might be back, and Courtside used to count him as back that day. In real injury reports since January 2024, players listed Out played the first game after that date 22% of the time and the fifth 42%. Now his chance of being back grows game by game, in his projection, your matchup odds and every trade.
+- **The 15-game rule is gone.** After 15 games Courtside used to ignore a player's preseason projection. Tested on three real seasons, that made projections worse, right after game 15 most of all. The preseason projection now fades game by game and never drops out.
+- **Streamers don't move your season.** A pickup you make for this week counts for this week. From the next matchup on, his spot counts as a typical waiver pickup, so your rest-of-season outlook, rankings and playoff odds stay put while you stream.
+- **Trades give odds, not just a verdict.** Each side gets one of seven grades, from strong win to strong loss, with the chance the trade helps and a likely range. A small difference is called a fair trade. On 27 made-up points leagues replayed with real games, trades graded a strong win helped 88% of the time and moderate wins 79%.
+- **Search from anywhere.** Press **/** or **Ctrl+K** (**Cmd+K** on a Mac) to find any player, team or page.
+- **More in Matchups.** See which categories decide the week, which players it turns on, and which free agents would raise your odds most. In a category league, the week's list shows how many categories each team should win.
+- **More in Rankings.** Arrows show who moved since a week ago, next to each team's recent form, strengths and weaknesses.
+- **Better pickups.** Add/drop suggestions use an open roster spot or an IR move before asking you to drop anyone, and say who has to go when someone comes off IR. Streaming plans stop at the pickups you have left this matchup.
+- **More ESPN leagues read correctly.** Each-category and most-categories leagues are now scored their own way. If your league uses something Courtside doesn't model, such as roto standings, League settings says so.
+- **Smaller fixes.** When a trade leaves a team over its roster limit, the player it would miss least is dropped, not always the one with the lowest total. A player you get for nothing never counts against you, and holding an injured one now costs what a pickup in his IR slot would bring. A number of games you set for an injured player now counts down as his team plays. After your league's trade deadline, **Trades** says so.
+
+## In 7.2.2
 
 - **Power rankings show how good a team is right now.** Teams are ranked on this week and the next two, so injuries and returns move them quickly. **Rest of season** sits next to it with its own rank, and a switch above the table orders by either one.
 - **An easy schedule no longer moves you up.** The rankings used to count your win-loss record. Now they count how many teams your score would have beaten each week, so losing to the week's top score doesn't sink you. In a test on three real seasons, the new rankings called the next three weeks right more often than the old ones.

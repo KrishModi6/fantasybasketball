@@ -23,23 +23,24 @@ from fbb.enrich import enrich_players
 from fbb.improve import add_drop_moves, streaming_moves
 from fbb.lineup import SlotModel, solve_day
 from fbb.models import GameLog, Player, RosterEntry, ScoringSettings, SeasonLine, TrackingLine
-from fbb.projections import MANUAL_LIMIT, SEASON_ONLY_AFTER_GAMES, ProjectionEngine, games_from_injury_note
+from fbb.projections import MANUAL_LIMIT, ProjectionEngine, games_from_injury_note
 from fbb.schedule import GAME_LENGTH
 from fbb.strength import MatchupModel, TeamStrength, league_strength, round_robin, season_allplay, team_windows
 from fbb.trades import (
+    ADVANTAGE_PCT,
     TradeEvaluator,
     TradeSide,
     _PackageValue,
     _PackageValues,
     _balanced_reason,
     _fairness,
-    _verdict,
     apply_trade,
     find_trades,
     holds_up,
-    pickup_pool,
     worst_pct,
 )
+from fbb.rosters import next_matchup_day, pickup_pool
+from fbb.uncertainty import grade, verdict_of
 from fbb.valuation import player_values
 
 from factories import make_line, make_snapshot
@@ -177,11 +178,67 @@ def test_injury_note_parsing(note, expect):
         assert expect[0] <= got[0] <= expect[1]
 
 
+# What the note says is still to come, in weeks (None: nothing). The second half is ESPN's own wording from December 2026.
+@pytest.mark.parametrize("note,weeks", [
+    ("Smith (knee) is expected to miss 4-6 weeks after undergoing surgery Tuesday.", 5),
+    ("Smith will be re-evaluated in 2 weeks after an MRI Monday.", 2),
+    ("Smith's absence is expected to last 4 weeks.", 4),
+    ("Smith will be sidelined over the next 4 weeks.", 4),
+    ("Smith was diagnosed with a hamstring strain and sidelined for 2-3 weeks", 2.5),
+    ("Smith was ruled out for two weeks", 2),
+    ("Smith has been shut down for three weeks", 3),
+    ("Smith, who missed the last 3 weeks, will be out another 2 weeks", 2),
+    ("Smith has missed the last 3 weeks", None),
+    ("Smith has been out for two weeks but could return Friday", None),
+    ("Smith is averaging 25 points over the past two weeks", None),
+    ("Smith is expected to play Friday, two weeks after spraining his ankle", None),
+    ("Smith practiced Monday, two months after surgery", None),
+    ("Smith is out after signing a second 10-day contract", None),
+    ("Smith is considered day-to-day", None),
+    ("Smith avoided a season-ending injury and will miss 3 weeks", 3),
+    ("Smith won\u2019t need season-ending surgery", None),
+    ("Smith will miss the season opener", None),
+    ("Cunningham (knee) will miss at least two more weeks, per Shams Charania of ESPN.", 2),
+    ("Johnson will miss at least a few weeks due to a right hamstring strain, Shams Charania of ESPN reports.", 3),
+    ("Champagnie (foot) is expected to miss several months, per Josh Robbins of The Athletic.", 120 / 7),
+    ("Jackson (foot) is expected to miss 10-to-12 weeks, per Dustin Dopirak of The Indianapolis Star.", 11),
+    ("Dort has been diagnosed with an AC joint sprain in his left shoulder and will be re-evaluated in approximately "
+     "seven to 10 days.", 8.5 / 7),
+    ("Prince underwent arthroscopic right knee surgery Nov. 18 and will be re-evaluated in four weeks", 4),
+    ("Wilson (hand) has been dribbling, shooting and doing conditioning work for over a week, though he has yet to be "
+     "cleared for contact or practice", None),
+    ("Ament will miss his fourth game over the last eight days after returning from a three-game absence.", None),
+    ("Doncic (calf) has been ruled out for Thursday's game against the Jazz.", None),
+])
+def test_an_injury_note_counts_only_time_still_to_come(note, weeks):
+    got = games_from_injury_note(note, 200)
+    assert (got and got[0]) == (weeks and pytest.approx(weeks * 7 * 82 / 174))
+
+
+@pytest.mark.parametrize("note", ["Smith is out for the season", "Smith will miss the 2026-27 season",
+                                  "Smith won't play again this season", "Smith did not practice and is out for the year",
+                                  "Bitadze will miss the remainder of the 2026-27 campaign"])
+def test_an_injury_note_can_end_a_season(note):
+    assert games_from_injury_note(note, 41)[0] == 41
+
+
+def test_an_injury_note_counts_from_the_day_it_was_written():
+    note = "Smith will miss at least two weeks"
+    assert games_from_injury_note(note, 60, days_old=7)[0] == pytest.approx(7 * 82 / 174)
+    assert games_from_injury_note(note, 60, days_old=14) is None  # served: ESPN's status says the rest
+    snap = make_snapshot(injured={"1": "OUT"})
+    p = snap.players["1"]
+    p.injury_note = "Smith will miss six weeks"
+    p.injury_note_date = snap.schedule.period_dates[snap.current_period] - timedelta(days=21)
+    back = ProjectionEngine(snap, model=None).project_all()["1"].chance_back
+    assert back[:9] == [0.0] * 9 and back[9] > 0  # three weeks to go: 21 * 82 / 174 is 9.9 games
+
+
 def test_injury_reduces_games_not_rates():
     snap = make_snapshot(injured={"1": "OUT"})
     proj = ProjectionEngine(snap, model=None).project_all()
     healthy = ProjectionEngine(make_snapshot(), model=None).project_all()
-    assert proj["1"].games_out > 0
+    assert proj["1"].games_lost > 0
     assert proj["1"].fp_pg == pytest.approx(healthy["1"].fp_pg, rel=0.1)
     ctx = AnalysisContext(snap, proj)
     assert ctx.expected_games("1") < AnalysisContext(make_snapshot(), healthy).expected_games("1")
@@ -312,11 +369,11 @@ def test_rest_of_season_value_counts_his_first_games_at_their_dip():
 
 @pytest.mark.usefixtures("no_teammates")
 def test_opening_dip_waits_for_an_injured_player_to_return():
-    snap = make_snapshot(injured={"1": "OUT"})
+    snap = make_snapshot()
     ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
-    out = int(ctx.proj["1"].games_out)
+    ctx.proj["1"].games_out = out = 4
     days = sorted(ctx.team_days[snap.players["1"].pro_team])
-    assert out >= 1 and min(ctx.form("1")) == days[out]  # his first game back is his first game
+    assert min(ctx.form("1")) == days[out]  # his first game back is his first game
     # both dips: his first game of the season, after missing his team's first `out` games
     assert ctx.form("1")[days[out]] == pytest.approx(P.opening_factor(1) * P.return_factor(1, out))
 
@@ -364,14 +421,14 @@ def test_return_dip_follows_his_absences():
     assert (pr.games_missed, pr.back_from, pr.games_back) == (0, n - 7, 2)
     first = min(ctx.form("1"))
     assert ctx.form("1")[first] == pytest.approx(P.opening_factor(8) * P.return_factor(3, n - 7))
-    # Out for his team's last 3 games (and ESPN says out for 4 more): his first game back follows all 7.
-    snap = make_snapshot(injured={"1": "OUT"})
+    # Out for his team's last 3 games and 4 more: his first game back follows all 7.
+    snap = make_snapshot()
     snap.current_period = 41
     _season_games(snap, "1", list(range(n - 3)))
     ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
     pr = ctx.proj["1"]
-    out = int(pr.games_out)
-    assert pr.games_missed == 3 and out >= 1
+    pr.games_out = out = 4
+    assert pr.games_missed == 3
     upcoming = sorted(ctx.team_days[snap.players["1"].pro_team])
     assert ctx.form("1")[upcoming[out]] == pytest.approx(P.opening_factor(n - 2) * P.return_factor(1, 3 + out))
 
@@ -454,7 +511,7 @@ def test_teammate_effect_names_the_star_who_is_back():
     snap.players[star].recent_games = []
     eff = ctx.teammate_effect(mate, ctx.days[:7])
     assert eff is not None and eff["pct"] <= -C.TEAMMATE_SHOW_PCT
-    assert eff["back"][0][0] == star and eff["out"] == []
+    assert star in [t for t, _ in eff["back"]] and eff["out"] == []
 
 
 def test_teammate_effect_is_quiet_with_nobody_out(monkeypatch):
@@ -546,7 +603,13 @@ def test_only_the_unplayed_part_of_todays_game_is_left():
     before = AnalysisContext(snap).p_play("1")[today]
     mpg = AnalysisContext(snap).proj["1"].mpg
     p.recent_games = [GameLog(season=2027, period=today, team=p.pro_team, minutes=mpg / 2, stats={"PTS": 8})]
-    assert AnalysisContext(snap).p_play("1")[today] == pytest.approx(before / 2)
+    ctx = AnalysisContext(snap)
+    assert ctx.p_play("1")[today] == 1.0  # he's playing
+    assert ctx.today_left("1") == pytest.approx(0.5)
+    left = ctx.project_window(["1"], [today]).points["1"]
+    assert ctx.form("1")[today] <= 0.5  # the share of his game that's left, at his form today
+    assert left == pytest.approx(ctx.form("1")[today] * ctx.proj["1"].fp_pg)
+    assert before < 1.0  # before tip-off he might sit
 
 
 def _tip_today(snap, team: str | None = None) -> datetime:
@@ -656,7 +719,13 @@ def test_a_second_year_players_first_minutes_count_scaled_up_by_his_dip(monkeypa
     assert dipped.fp_pg / dipped.mpg == pytest.approx(face.fp_pg / face.mpg)
 
 
-def test_a_second_year_players_preseason_projection_stays_his_season_average(monkeypatch):
+@pytest.fixture
+def preseason_availability(monkeypatch):
+    """Availability as projected before the season, without what he has missed since."""
+    monkeypatch.setattr(P, "season_availability", lambda preseason, *_: preseason)
+
+
+def test_a_second_year_players_preseason_projection_stays_his_season_average(monkeypatch, preseason_availability):
     """His preseason minutes are a season average with his dip in it: the level he climbs to is above them, and
     over the games he's projected to play the dip brings him back down to them."""
     pr = _with_games([], second_year=True)
@@ -733,7 +802,7 @@ def test_a_player_expected_to_miss_games_climbs_by_the_games_he_plays():
     assert sits_more[max(sits_more)] < normal[max(normal)]
 
 
-def test_a_young_players_preseason_projection_stays_his_season_average(monkeypatch):
+def test_a_young_players_preseason_projection_stays_his_season_average(monkeypatch, preseason_availability):
     """The climb moves his season's shape, not its total, however many games he's expected to miss."""
     pr, _ = _in_year(2)
     ramp = P.climb_factors(0, pr.availability, season_games(2027), pr.climb)
@@ -783,13 +852,22 @@ def test_this_seasons_games_count_more_than_last_seasons():
     assert _with_games([2027]).fp_pg - base > 2 * (_with_games([2026]).fp_pg - base) > 0
 
 
-def test_last_season_stops_counting_once_this_season_has_enough_games():
+def test_the_preseason_projection_fades_without_a_cutoff():
+    """Each game moves the projection a little less than the one before. It used to jump at game 15, when
+    everything from before the season was dropped at once, which was worse in all three seasons tested."""
     big_per_min = ScoringSettings().fantasy_points(BIG_GAME) / 36
-    pr = _with_games([2026] * 5 + [2027] * SEASON_ONLY_AFTER_GAMES)
-    assert pr.fp_pg / pr.mpg == pytest.approx(big_per_min)  # no preseason prior left
+    prs = [_with_games([2026] * 5 + [2027] * n) for n in range(10, 21)]
+    rate, weight = [p.fp_pg / p.mpg for p in prs], [p.in_season_weight for p in prs]
+    steps = np.diff(rate)
+    assert all(steps > 0) and all(np.diff(steps) < 0)  # no jump
+    assert rate[-1] < big_per_min and all(np.diff(weight) > 0) and weight[-1] < 1
+
+
+def test_a_cutoff_can_still_be_set_for_the_backtest(monkeypatch):
+    monkeypatch.setattr(P, "SEASON_ONLY_AFTER_GAMES", 15)
+    pr = _with_games([2026] * 5 + [2027] * 15)
+    assert pr.fp_pg / pr.mpg == pytest.approx(ScoringSettings().fantasy_points(BIG_GAME) / 36)
     assert pr.in_season_weight == 1 and pr.carryover_games == 0 and pr.carryover_weight == 0
-    early = _with_games([2026] * 5 + [2027] * (SEASON_ONLY_AFTER_GAMES - 1))
-    assert early.fp_pg / early.mpg < big_per_min and early.carryover_games == 5
 
 
 # ---- calendar --------------------------------------------------------------------
@@ -1022,14 +1100,13 @@ def test_an_open_spot_is_filled_before_the_trade():
     ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
     ev = TradeEvaluator(ctx)
     a, b = ctx.team_roster(1), ctx.team_roster(2)
-    _, fills, _ = ev.baseline(1)
+    fills = ev.baseline(1).fills
     assert fills == pickup_pool(ctx)[:1]
-    # Getting two for one, the extra player takes that spot: the pickup it replaces is what he costs.
+    # Getting two for one, the extra player takes that spot, so the pickup it would have gone to is part of the cost.
     r = ev.evaluate(1, 2, [a[1]], [b[0], b[1]], with_sim=False)
     me = r["sides"][0]
     assert me["open_spot_adds"] == fills and not me["auto_drops"] and not me["auto_adds"]
-    ros = lambda p: ev.values[p]["ros_value"]  # noqa: E731
-    assert me["raw_value_delta"] == pytest.approx(ros(b[0]) + ros(b[1]) - ros(a[1]) - ros(fills[0]))
+    assert fills[0] in me["outgoing"] and set(me["incoming"]) == {b[0], b[1]}
     assert any("open roster spot" in line for line in r["math"][0]["lines"])
 
 
@@ -1037,30 +1114,36 @@ def test_a_player_below_a_pickup_counts_as_one(snapshot):
     ctx = AnalysisContext(snapshot, ProjectionEngine(snapshot, model=None).project_all())
     ev = TradeEvaluator(ctx)
     a, b = ctx.team_roster(1), ctx.team_roster(2)
-    weak = min(a, key=lambda p: ev.values[p]["ros_value"])
-    ev.replacement = ev.values[weak]["ros_value"] + 1  # he now projects below a pickup
+    weak, fa = next((p, f) for f in pickup_pool(ctx) for p in a if ctx.mask[p] & ctx.mask[f] & ~ctx.flex_mask)
+    ctx.proj[weak].fp_pg = ctx.value_pg[weak] = 0.5 * ctx.value_pg[fa]  # he now projects below a pickup
+    ctx._ros_value.clear()
+    ev = TradeEvaluator(ctx)
+    start = next_matchup_day(ctx)
+    assert ev.baseline(1).leaves == {weak: start}
     r = ev.evaluate(1, 2, [weak], [b[0]], with_sim=False)
     me = r["sides"][0]
-    fa = pickup_pool(ctx)[0]
-    assert me["counted_as_pickups"] == [[weak, fa]]  # trading him is compared with swapping him for a pickup
-    assert me["raw_value_delta"] == pytest.approx(ev.values[b[0]]["ros_value"] - ev.values[fa]["ros_value"])
-    assert any("counts as that pickup" in line for line in r["math"][0]["lines"])
-    # The calculation also says what the trade does against the roster as it is.
-    as_is = ev.baseline(1)[2]
+    # His spot counts as the pickup from the next matchup on, with or without the trade.
+    assert [p for p, _ in me["counted_as_pickups"]] == [weak]
+    assert any("his roster spot counts as that pickup" in line for line in r["math"][0]["lines"])
+    # The calculation also says what the trade does against the roster exactly as it is.
+    as_is = ctx.project_window(a, team_id=1)
     weeks = max(1.0, len(ctx.days) / 7)
     assert me["delta_vs_roster_per_week"] == pytest.approx((me["after_ros"] - as_is.mean) / weeks)
-    assert any("Against the roster as it is" in line for line in r["math"][0]["lines"])
+    assert any("Against the roster exactly as it is" in line for line in r["math"][0]["lines"])
 
 
-def test_getting_an_injured_player_opens_no_spot():
+def test_an_injured_player_goes_on_ir_and_leaves_his_spot_to_a_pickup():
+    # As the season's numbers have it: he holds no active spot there. The team that sends him had that spot either way.
     snap = make_snapshot(injured={"9": "OUT"})  # team 2's first player
+    snap.players["9"].injury_note = "Player 9 underwent season-ending surgery."
     ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
     ev = TradeEvaluator(ctx)
-    a = ctx.team_roster(1)
-    r = ev.evaluate(1, 2, [a[0]], ["9"], with_sim=False)
-    me, them = r["sides"]
-    assert not me["auto_adds"] and not me["auto_drops"]  # his IR slot isn't a free pickup
-    assert them["open_spot_adds"] and not them["auto_adds"]  # team 2's open spot was there either way
+    a = sorted(ctx.team_roster(1), key=ctx.ros_value)
+    me, them = ev.evaluate(1, 2, [a[0]], ["9"], with_sim=False)["sides"]
+    assert len(me["auto_adds"]) == 1 and not me["auto_drops"]
+    assert them["open_spot_adds"] and not them["auto_adds"]
+    # A star for a player who's done for the season is still a big loss: the pickup is all he brings.
+    assert ev.evaluate(1, 2, [a[-1]], ["9"], with_sim=False)["sides"][0]["grade"] == "strong loss"
 
 
 def test_a_day_to_day_player_in_the_ir_slot_keeps_it():
@@ -1116,8 +1199,8 @@ def test_an_injured_player_got_two_for_one_costs_a_drop_when_he_returns():
 
 
 def test_a_returning_ir_player_costs_his_team_its_weakest_player():
-    # Team 2 is full with an injured player in its IR slot. The day he's back it's a player over the limit, so
-    # from then on it plays without its weakest player; it used to play all nine the rest of the season.
+    # Team 2 is full with an injured player in its IR slot. Once he's back it's a player over the limit, so its
+    # weakest player only plays as long as he isn't; it used to play all nine the rest of the season.
     snap = make_snapshot()
     hurt = next(p for p in snap.players.values() if p.fantasy_team_id is None)
     hurt.fantasy_team_id, hurt.injury_status = 2, "OUT"
@@ -1131,7 +1214,9 @@ def test_a_returning_ir_player_costs_his_team_its_weakest_player():
                   key=lambda p: ctx.value_pg[p] * ctx.expected_games(p, later))
     assert ctx.roster_cuts(2, roster) == {weakest: (back, hurt.id)}
     res = ctx.project_window(roster, team_id=2)
-    assert res.games.get(weakest, 0) == pytest.approx(ctx.expected_games(weakest, [d for d in ctx.days if d < back]))
+    others = ctx.hurt_later(7)[1]  # the chance one of the seven others is on IR by then
+    still_out = dict(zip(ctx.days, 1 - ctx.returned(hurt.id) * (1 - others)))
+    assert res.games[weakest] == pytest.approx(sum(ctx.p_play(weakest).get(d, 0) * still_out[d] for d in ctx.days))
     assert res.mean < ctx.project_window(roster).mean
     assert ctx.roster_cuts(1, ctx.team_roster(1)) == {}  # a team within its limit keeps everyone
 
@@ -1163,9 +1248,10 @@ def test_a_team_already_over_its_limit_isnt_charged_a_drop_by_a_trade():
     assert not r["sides"][1]["auto_drops"]
 
 
-def test_an_even_trade_drops_nobody_unless_an_ir_spot_leaves():
+def test_an_even_trade_moves_no_roster_spot_but_the_ir_one():
     # Every 1-for-1 between every two teams, with OUT players about and a day-to-day one in team 2's IR slot:
-    # only trading him away for a player who can't take that IR slot costs a drop.
+    # only trading him away for a player who can't take that IR slot costs a drop, and a spot opens only when the
+    # player who comes takes an IR slot nobody on the team could use (team 4's).
     snap = make_snapshot(injured={"1": "OUT", "20": "OUT"})
     fa = next(p for p in snap.players.values() if p.fantasy_team_id is None)
     fa.fantasy_team_id, fa.injury_status = 2, "DAY_TO_DAY"
@@ -1176,7 +1262,8 @@ def test_an_even_trade_drops_nobody_unless_an_ir_spot_leaves():
         for p, q in itertools.product(ctx.team_roster(t), ctx.team_roster(u)):
             _, drops, adds = apply_trade(ctx, t, [p], [q], pool)
             spot_leaves = p == fa.id and snap.players[q].injury_status != "OUT"
-            assert not adds and bool(drops) == spot_leaves, (t, p, q, drops)
+            spot_opens = t == 4 and snap.players[q].injury_status == "OUT"
+            assert (bool(drops), len(adds)) == (spot_leaves, int(spot_opens)), (t, p, q, drops, adds)
 
 
 def test_trade_evaluation_shape_and_validation(snapshot):
@@ -1190,9 +1277,14 @@ def test_trade_evaluation_shape_and_validation(snapshot):
         ev.evaluate(1, 2, [b[0]], [], with_sim=False)  # not on team 1's roster
 
 
+def _label(pct: float) -> str:
+    """The label of a change this size that is sure to happen."""
+    return verdict_of(grade(float(pct > 0), abs(pct) >= ADVANTAGE_PCT))
+
+
 def test_fairness_label_follows_verdicts():
     def label(*pcts):
-        sides = [TradeSide(i, f"T{i}", [], [], delta_ros=p * 1000, delta_pct=p, verdict=_verdict(p)) for i, p in enumerate(pcts)]
+        sides = [TradeSide(i, f"T{i}", [], [], delta_ros=p * 1000, delta_pct=p, verdict=_label(p)) for i, p in enumerate(pcts)]
         return _fairness(sides)["label"]
 
     assert label(-0.025, 0.008) == "favors T1"  # one side clearly loses: not "balanced"
@@ -1206,8 +1298,8 @@ def test_fairness_label_follows_verdicts():
 
 
 def _one_for_one(pcts=(0.004, -0.003), **extra) -> list[TradeSide]:
-    return [TradeSide(1, "T1", ["a"], ["b"], delta_pct=pcts[0], verdict=_verdict(pcts[0]), **extra),
-            TradeSide(2, "T2", ["b"], ["a"], delta_pct=pcts[1], verdict=_verdict(pcts[1]))]
+    return [TradeSide(1, "T1", ["a"], ["b"], delta_pct=pcts[0], verdict=_label(pcts[0]), **extra),
+            TradeSide(2, "T2", ["b"], ["a"], delta_pct=pcts[1], verdict=_label(pcts[1]))]
 
 
 def _reason_for(a_pg, b_pg, a_games, b_games, sides=None) -> str:
@@ -1315,9 +1407,8 @@ def test_a_player_projected_far_above_his_season_isnt_sold_at_his_projection():
     averaging (a rookie expected to climb, a 1-game sample) went out at his projection. The other manager sees
     his season average, so a trade like that is one they turn down."""
     _, ctx = _position_swap_league()
-    out, back, pt = ctx.team_roster(2)[5], ctx.team_roster(3)[6], 3
-    rows = find_trades(ctx, 2, candidates=40, sizes=frozenset({(1, 1)}))
-    assert any(r["give"] == [out] and r["get"] == [back] for r in rows)
+    row = next(r for r in find_trades(ctx, 2, candidates=40, sizes=frozenset({(1, 1)})) if r["partner_id"] == 3)
+    (out,), (back,), pt = row["give"], row["get"], 3  # a swap both teams gain from
 
     _, ctx = _position_swap_league()
     pr = ctx.proj[out]
@@ -1383,10 +1474,13 @@ def test_holds_up_needs_the_partner_to_gain_on_both_sets_of_numbers():
     assert worst_pct(TradeSide(1, "A", [], [], delta_pct=0.02, seen_delta_pct=-0.01)) == -0.01
 
 
-def test_a_completed_trade_reads_its_season_numbers_the_other_way_round():
+def test_a_completed_trade_reads_its_season_numbers_the_other_way_round(snapshot):
     from fbb.trades import _reversed_side
 
-    s = _reversed_side(TradeSide(1, "A", ["x"], ["y"], delta_pct=0.05, seen_delta_pct=0.1, seen_delta_per_week=4.0))
+    ctx = AnalysisContext(snapshot, ProjectionEngine(snapshot, model=None).project_all())
+    s = _reversed_side(TradeSide(1, "A", ["1"], ["9"], delta_pct=0.05, seen_delta_pct=0.1, seen_delta_per_week=4.0,
+                                 p_gain=0.8), ctx)
+    assert s.gives == ["9"] and s.receives == ["1"] and s.p_gain == pytest.approx(0.2)
     assert s.seen_delta_pct == pytest.approx(-0.1 / 1.1) and s.seen_delta_per_week == -4.0
 
 

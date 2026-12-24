@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import fbb.context as C
+from fbb.lineup import SlotModel
+from fbb.models import LeagueSettings
 from scripts import backtest_sims as B
 
 
@@ -63,3 +67,60 @@ def test_summary_from_streamed_columns_matches_whole_leagues():
     assert json.dumps(streamed) == json.dumps(B.summarize(leagues))
     assert streamed["leagues"] == 4 and streamed["weekly"]["app"]["matchups"] == 16
     assert list(streamed["weekly"]) == ["base", "app"]
+
+
+def _inputs(**row) -> dict:
+    """One player's inputs for week 1, as prepare() writes them. ``row``: what it says about his injury."""
+    days = [str(d) for d in range(1, 15)]
+    return {
+        "season": 2026, "first": 1, "weeks": 1, "matchup_periods": {"1": list(range(1, 8)), "2": list(range(8, 15))},
+        "dates": {d: f"2025-10-{int(d) + 5:02d}" for d in days}, "games": {d: ["AAA", "BBB"] for d in days},
+        "absences": [[0.0, 0.25, 0.5, 0.75] + [1.0] * 78, [0.4, 0.6] + [0.9] * 80],
+        "players": {"p": {"name": "P", "positions": ["C"]}}, "actual": {"p": {}},
+        "proj": {"1": {"p": {"team": "AAA", "status": "OUT", "mpg": 30.0, "availability": 0.9, "fp_pg": 30.0, "fp_sd": 9.0,
+                             "per_game": {"PTS": 20.0}, **row}}},
+    }
+
+
+def test_the_backtest_brings_injured_players_back_as_the_app_does():
+    pr = B.Season(_inputs(away=0)).proj[1]["p"]
+    assert pr.chance_back == [0.0, 0.25, 0.5, 0.75] + [1.0] * 10  # his team's games left, 14 of them
+    assert pr.games_out == 2 and pr.games_lost == pytest.approx(2.5)
+    assert B.Season(_inputs(away=1)).proj[1]["p"].games_out == 1
+    assert B.Season(_inputs(away=None)).proj[1]["p"].games_lost == 0
+
+
+def test_inputs_from_before_gradual_returns_still_load():
+    old = _inputs(games_out=4.0)
+    del old["absences"]
+    pr = B.Season(old).proj[1]["p"]
+    assert not pr.chance_back and pr.games_out == pr.games_lost == 4
+
+
+def test_the_chance_of_being_back_counts_the_absences_that_ended():
+    assert B.back_by(B.np.array([0, 1, 1, 3]), 5) == [0.25, 0.75, 0.75, 1.0, 1.0]
+
+
+# -- the real score ---------------------------------------------------------------------------------------
+
+def _real(actual: dict[str, dict[int, float]], on_ir: set[str] = frozenset(), days=(1, 2)) -> tuple[float, int]:
+    """Real scores of centers, who can only fill C and the three UT slots. Each is worth his number a game."""
+    settings = LeagueSettings(name="T", season=2026)
+    slots = SlotModel(settings.roster_slots)
+    season = SimpleNamespace(actual=actual, settings=settings, slots=slots, mask={p: slots.mask_for([], ["C"]) for p in actual})
+    return B.real_score(season, list(actual), on_ir, list(days), {p: float(p) for p in actual})
+
+
+def test_a_real_lineup_is_the_best_of_whoever_plays_without_hindsight():
+    # Five centers play on day 1 for four slots: the least valuable sits, though his was the best game of the night.
+    everyone = {str(v): {1: 10.0} for v in (50, 40, 30, 20)} | {"10": {1: 99.0, 2: 7.0}}
+    assert _real(everyone) == (47.0, 5)
+    # With one of the four out that night, he starts.
+    assert _real({**everyone, "50": {}}) == (136.0, 5)
+
+
+def test_a_player_back_from_ir_takes_the_place_of_the_least_valuable():
+    # 13 players and one on IR, who is back on day 2. Only the least valuable of the 14 has a game on day 3.
+    team = {str(v): {} for v in range(20, 32)} | {"5": {1: 8.0, 3: 8.0}, "60": {2: 40.0}}
+    assert _real(team, {"60"}, days=(1, 2, 3)) == (48.0, 2)
+    assert _real({**team, "60": {}}, {"60"}, days=(1, 2, 3)) == (16.0, 2)

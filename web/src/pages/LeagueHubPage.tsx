@@ -38,13 +38,14 @@ export default function LeagueHubPage() {
 function Standings() {
   const { league, myTeamId } = useLeagueCtx();
   const rows = [...league.teams].sort((a, b) => b.wins + b.ties / 2 - (a.wins + a.ties / 2) || b.points_for - a.points_for);
+  const isPoints = league.settings?.scoring.kind !== "categories"; // a category league's sources don't say what theirs count
   // On the desktop app every team but yours would read "unclaimed", even for league mates who joined.
   const members = !isLocalApp();
   return (
     <Panel title="Standings" flush>
       <div className="table-wrap">
         <table className="data">
-          <thead><tr><th className="n">#</th><th>Team</th><th className="hide-sm">Owner (ESPN)</th>{members && <th className="hide-sm">Courtside member</th>}<th className="n">W–L</th><th className="n">PF</th><th className="n hide-sm">PA</th></tr></thead>
+          <thead><tr><th className="n">#</th><th>Team</th><th className="hide-sm">Owner (ESPN)</th>{members && <th className="hide-sm">Courtside member</th>}<th className="n">W–L</th>{isPoints && <><th className="n">PF</th><th className="n hide-sm">PA</th></>}</tr></thead>
           <tbody>
             {rows.map((t, i) => (
               <tr key={t.id} className={t.id === myTeamId ? "mine" : ""}>
@@ -53,8 +54,7 @@ function Standings() {
                 <td className="hide-sm muted">{t.owner_name ?? "–"}</td>
                 {members && <td className="hide-sm">{t.claimed_by ?? <span className="faint">unclaimed</span>}</td>}
                 <td className="n">{record(t.wins, t.losses, t.ties)}</td>
-                <td className="n">{fmt0(t.points_for)}</td>
-                <td className="n hide-sm">{fmt0(t.points_against)}</td>
+                {isPoints && <><td className="n">{fmt0(t.points_for)}</td><td className="n hide-sm">{fmt0(t.points_against)}</td></>}
               </tr>
             ))}
           </tbody>
@@ -84,10 +84,19 @@ function Rules() {
     onError: (e: Error) => toast(e.message, "err"),
   });
   if (!s) return null;
-  const shown = editing ? STAT_ORDER : STAT_ORDER.filter((k) => s.scoring.points[k]);
+  // Every stat that scores points, the usual ones first.
+  const shown = editing ? STAT_ORDER : [...new Set([...STAT_ORDER, ...Object.keys(s.scoring.points)])].filter((k) => s.scoring.points[k]);
   return (
     <Panel title="Scoring and rules"
       actions={editable && s.scoring.kind === "points" && !editing ? <button className="btn" onClick={() => setEditing(true)}>Edit scoring</button> : undefined}>
+      {s.unsupported && s.unsupported.length > 0 && (
+        <div style={{ marginBottom: 10 }}>
+          <Notice level="warn">
+            <strong>Courtside's numbers don't fully cover your league's scoring.</strong>
+            {s.unsupported.map((line) => <div key={line}>{line}</div>)}
+          </Notice>
+        </div>
+      )}
       <div className="grid cols-2" style={{ alignItems: "start" }}>
         {s.scoring.kind === "points" ? (
           <div className="table-wrap">

@@ -1,0 +1,23 @@
+name: Feature request
+description: An idea that would make Courtside more useful
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The decision you're making in your league, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: A sketch, or an example from another tool, is great.
+    validations:
+      required: true
+  - type: input
+    id: league
+    attributes:
+      label: What kind of league do you play in?
+      placeholder: ESPN, head-to-head points, 10 teams

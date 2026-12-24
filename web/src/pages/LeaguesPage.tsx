@@ -130,7 +130,7 @@ function EspnForm() {
     <form className="form" onSubmit={submit}>
       <p className="small muted">Courtside copies your league's teams, rosters, scoring and schedule from ESPN and keeps them up to date. It never changes anything on ESPN.</p>
       <ol className="steps">
-        <li>Open your league on <a href="https://fantasy.espn.com/basketball/" target="_blank" rel="noreferrer">ESPN Fantasy Basketball</a> in a web browser on a computer.</li>
+        <li>Open your league on <a href="https://www.espn.com/fantasy/basketball/" target="_blank" rel="noreferrer">ESPN Fantasy Basketball</a> in a web browser on a computer.</li>
         <li>Copy the whole address from the top of the browser and paste it into the first box below. It should contain <span className="mono">leagueId=</span> followed by a number.</li>
         <li>Choose the season, leave the espn_s2 and SWID boxes empty and press <strong>Connect league</strong>.</li>
         <li>If ESPN refuses access, your league is private. Follow the cookie steps below, then press <strong>Connect league</strong> again.</li>

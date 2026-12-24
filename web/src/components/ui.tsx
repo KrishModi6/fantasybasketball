@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode 
 import { createPortal } from "react-dom";
 import { injuryShort, signed } from "../lib/format";
 import { GLOSSARY, type TermKey } from "../lib/glossary";
+import type { PickupMove } from "../lib/types";
 
 const TIP_WIDTH = 280;
 
@@ -166,6 +167,27 @@ export function PlayerName({ name, injury, onOpen, sub }: { name: string; injury
       {sub && <span className="faint small"> {sub}</span>}
     </span>
   );
+}
+
+/** A short titled list of reasons for or against something; nothing when there are none. */
+export function Points({ title, tone, lines }: { title: string; tone: "up" | "down" | "warn"; lines?: string[] }) {
+  if (!lines?.length) return null;
+  return (
+    <div className="points">
+      <h3 className={tone}>{title}</h3>
+      <ul>{lines.map((l) => <li key={l}>{l}</li>)}</ul>
+    </div>
+  );
+}
+
+/** Who a pickup replaces: the player dropped, or nobody when there's an open spot (or one after a move to IR). Under
+ * it, who else the move costs. */
+export function DropName({ m, onOpen }: { m: Pick<PickupMove, "drop" | "drop_name" | "to_ir" | "to_ir_name" | "also">; onOpen?: (id: string) => void }) {
+  const id = m.drop;
+  const name = m.to_ir ? <span className="muted">Nobody: move {m.to_ir_name ?? "your injured player"} to IR first</span>
+    : !id ? <span className="muted" style={{ whiteSpace: "nowrap" }}>Nobody<span className="hide-sm">: open spot</span></span>
+      : <PlayerName name={m.drop_name ?? id} onOpen={onOpen && (() => onOpen(id))} />;
+  return m.also ? <>{name}<div className="small muted">{m.also}</div></> : name;
 }
 
 export function LoadingBlock({ rows = 6 }: { rows?: number }) {

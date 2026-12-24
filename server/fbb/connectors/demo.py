@@ -11,7 +11,6 @@ import json
 import random
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from ..constants import DEFAULT_POINTS_SCORING, DEFAULT_ROSTER_SLOTS
 from ..history import CACHE_DIR
@@ -76,6 +75,8 @@ class DemoConnector(LeagueConnector):
         for entry in pool:
             p = parse_player(entry, self.season)
             p.fantasy_team_id = None
+            # Outside a league ESPN lists everyone as on waivers. Nobody here is: his claim would hold back every pickup.
+            p.on_waivers, p.waiver_clears = False, None
             players[p.id] = p
         attach_injuries(players, injuries)
         sched = parse_pro_schedule(sched_raw, self.season)

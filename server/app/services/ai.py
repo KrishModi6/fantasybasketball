@@ -31,8 +31,10 @@ from .analysis import LeagueAnalysis
 
 log = logging.getLogger(__name__)
 OPENAI_URL = "https://api.openai.com/v1/responses"
-TOOL_OUTPUT_LIMIT = 14_000  # characters per tool result sent back to the model
-EVIDENCE_LIMIT = 7_800  # the shared service accepts 8,000 characters per input message
+# The shared service (cloudflare/ai-proxy) accepts 20,000 characters per tool result, 8,000 per message and 24 messages.
+TOOL_OUTPUT_LIMIT = 19_500
+EVIDENCE_LIMIT = 7_800
+EVIDENCE_PARTS = 4  # messages one tool's result may take
 
 
 class AIError(Exception):
@@ -161,6 +163,7 @@ Rules:
 - Use trade_ideas or three_team_trade_ideas for recommendations, trade_offers for targets, and what_to_ask_for for shopping players. Recommend only qualifying rows returned by the finder. An empty result means no package qualified. Closest rows narrowly missed a threshold and are for explanation only.
 - For trade_offers, the requesting team receives the fixed targets and sends the package. For what_to_ask_for, the requesting team sends the fixed players and receives the package. Follow the tool's named direction even when the results are empty.
 - Explain package comparability separately from lineup impact. Show projections and season-average results where available. Courtside does not predict a manager's decision or the chance of acceptance.
+- A trade verdict of fair means the change is too small to call. Say it's close and don't name a winner. For other verdicts, give the chance the trade helps and its 80% range (a completed trade comes without the range).
 - Follow any trade_advice decision in the supplied result. For hold, explain the blocker and skip writing an offer. For counter, give a concrete condition a revised package needs to meet before it's sent. For send, use only a qualifying package and spell out players moving both ways.
 - When asked to judge trades in the league, or how the league voted, use league_trades. Votes and the admin's ruling are opinions: report them, but base your own call on the numbers.
 - For a completed trade, say if its numbers came from undoing the deal on today's rosters. When numbers are unavailable, report that and avoid guessing the winner.
@@ -171,7 +174,7 @@ Rules:
 
 PRESETS: dict[str, str] = {
     "waivers": "Who are the best waiver pickups for my team right now? Give me the top moves for the rest of the season and "
-               "the best streams for this week, who to drop for each, and how many points per week each adds.",
+               "the best streams for this week, who to drop for each, and how much each adds.",
     "matchup": "Give me a game plan for my matchup this week: my win probability, what decides it, which players swing it, "
                "and any lineup or streaming moves that would raise my odds.",
     "trades": "Find realistic trades that improve my team. For the best two, explain why the numbers favour me, why the other "
@@ -236,7 +239,8 @@ def _context(a: LeagueAnalysis, my_team_id: int | None) -> str:
             f"week {a.snapshot.current_matchup_period} of {s.regular_season_matchups} (then {s.playoff_teams}-team playoffs). "
             f"Scoring: {scoring}. Lineup slots: {slots}; daily lineups. "
             f"Adds per matchup: {s.acquisition_limit_per_matchup or 'unlimited'}. The user's team: {mine}"
-            + (f" (team id {my_team_id})." if my_team_id is not None else "."))
+            + (f" (team id {my_team_id})." if my_team_id is not None else ".")
+            + (f" Not in Courtside's numbers: {' '.join(s.unsupported)}" if s.unsupported else ""))
 
 
 def _tool_json(result: dict, limit: int) -> str:
@@ -254,6 +258,20 @@ def _tool_json(result: dict, limit: int) -> str:
         if len(payload) <= limit:
             return payload
     return encode({"error": "The result is too large. Ask about fewer players or teams."})
+
+
+def _evidence(name: str, result: dict) -> list[dict]:
+    """A tool's result as input messages. What doesn't fit in one goes on in the next: with rows cut from the end, a
+    question about injuries lost the injured players, who sit at the bottom of a roster sorted by points."""
+    text, parts = _tool_json(result, EVIDENCE_LIMIT * EVIDENCE_PARTS - EVIDENCE_LIMIT // 2), []
+    while len(text) > EVIDENCE_LIMIT:
+        between = text.rfind("},{", 0, EVIDENCE_LIMIT)  # between two rows
+        cut = between + 2 if between > EVIDENCE_LIMIT // 2 else EVIDENCE_LIMIT
+        parts.append(text[:cut])
+        text = text[cut:]
+    parts.append(text)
+    of = (lambda i: f", part {i} of {len(parts)}") if len(parts) > 1 else lambda i: ""
+    return [{"role": "user", "content": f"Courtside evidence from {name}{of(i)}:\n{part}"} for i, part in enumerate(parts, 1)]
 
 
 def run_assistant(a: LeagueAnalysis, *, user_id: str, my_team_id: int | None, prompt: str,
@@ -281,7 +299,7 @@ def run_assistant(a: LeagueAnalysis, *, user_id: str, my_team_id: int | None, pr
                 raise AIError(422, str(exc)) from exc
             result, ok = {"unavailable": str(exc)}, False
         used.append({"name": name, "args": args, "ok": ok})
-        messages.append({"role": "user", "content": f"Courtside evidence from {name}:\n" + _tool_json(result, EVIDENCE_LIMIT)})
+        messages += _evidence(name, result)
         if trade_tool is not None:
             trade_advice = result.get("trade_advice")
     if plan:

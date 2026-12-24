@@ -24,7 +24,7 @@ function Reasons({ row }: { row: BreakoutRow }) {
     <span className="small">
       {row.reasons.map((r, i) => (
         <span key={r.factor} className={r.direction === "up" ? "" : "muted"}>
-          {i > 0 && ", "}{r.direction === "up" ? "↑" : "↓"} {r.factor.toLowerCase()}
+          {i > 0 && ", "}{r.direction === "up" ? "↑" : "↓"} {r.factor.replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase())}
         </span>
       ))}
     </span>

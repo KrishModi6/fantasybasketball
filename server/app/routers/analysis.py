@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import unicodedata
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
@@ -14,9 +17,10 @@ from ..deps import Membership, membership
 from ..orm import Activity, PlayerOverrideRow, ProjectionHistory
 from ..realtime import hub
 from ..schemas import OverrideIn
-from ..services.analysis import LeagueAnalysis, get_analysis, invalidate
+from ..services.analysis import LeagueAnalysis, games_out_left, get_analysis, invalidate
 from ..services.present import (breakout_model_card, breakout_rows, player_detail, player_rows, strength_rows,
                                 team_detail, weekly_points)
+from ..services.ranks import rank_changes
 
 router = APIRouter(prefix="/api/leagues/{league_id}", tags=["analysis"])
 
@@ -37,8 +41,10 @@ def _team(a: LeagueAnalysis, team_id: int) -> None:
 
 
 @router.get("/rankings")
-async def rankings(a: LeagueAnalysis = Depends(analysis)):
+async def rankings(a: LeagueAnalysis = Depends(analysis), db: Session = Depends(get_db)):
     rows = await run_in_threadpool(strength_rows, a)
+    before = rank_changes(db, a.league_id, a.snapshot)
+    rows = [{**r, "previous": before.get(r["team_id"])} for r in rows]
     return {"teams": rows, "as_of": _as_of(a), "scoring": a.snapshot.settings.scoring.kind}
 
 
@@ -57,13 +63,20 @@ async def team(team_id: int, a: LeagueAnalysis = Depends(analysis)):
 @router.get("/teams/{team_id}/report")
 async def report(team_id: int, a: LeagueAnalysis = Depends(analysis)):
     _team(a, team_id)
-    return await run_in_threadpool(team_report, a.ctx, team_id, a.windows)
+    return await run_in_threadpool(team_report, a.ctx, team_id, a.windows, a.season)
 
 
 @router.get("/teams/{team_id}/lineup")
 async def lineup(team_id: int, days: int = Query(7, ge=1, le=14), a: LeagueAnalysis = Depends(analysis)):
     _team(a, team_id)
     return {"days": await run_in_threadpool(lineup_plan, a.ctx, team_id, days)}
+
+
+def plain_name(name: str) -> str:
+    """A name as people type it: lower case, no accents, apostrophes or periods, and a space for a hyphen. The web
+    app's search does the same (web/src/lib/format.ts)."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c)).lower()
+    return " ".join("".join(c for c in text.replace("-", " ") if c.isalnum() or c == " ").split())
 
 
 @router.get("/players")
@@ -73,7 +86,7 @@ def players(a: LeagueAnalysis = Depends(analysis),
             team_id: int | None = None, sort: str = Query("ros_value"), limit: int = Query(200, ge=1, le=700),
             asc: bool = Query(False, description="Lowest first instead of highest first")):
     ids = []
-    ql = q.lower().strip() if q else None
+    ql = plain_name(q or "")
     for pid, p in a.snapshot.players.items():
         if status == "fa" and p.fantasy_team_id is not None:
             continue
@@ -83,12 +96,12 @@ def players(a: LeagueAnalysis = Depends(analysis),
             continue
         if pos and pos.upper() not in p.positions:
             continue
-        if ql and ql not in p.name.lower():
+        if ql and ql not in plain_name(p.name):
             continue
         ids.append(pid)
     rows = player_rows(a, ids)
     key = sort.lstrip("-")
-    allowed = {"ros_value", "fp_pg", "vorp", "games_next7", "mpg", "season_fp_pg", "recent_fp_pg", "rank",
+    allowed = {"ros_value", "fp_pg", "week_fp_pg", "week_fp", "vorp", "games_next7", "mpg", "season_fp_pg", "recent_fp_pg", "rank",
                "ownership_pct", "value_pg", "xfp_pg", "luck_pg"}
     if key not in allowed:
         key = "ros_value"
@@ -119,7 +132,8 @@ def player(player_id: str, m: Membership = Depends(membership), a: LeagueAnalysi
     out = player_detail(a, player_id, hist)
     ov = db.scalar(select(PlayerOverrideRow).where(PlayerOverrideRow.league_id == m.league.id,
                                                    PlayerOverrideRow.player_id == player_id))
-    out["override"] = ({"minutes_pct": ov.minutes_pct, "out_games": ov.out_games, "note": ov.note} if ov else None)
+    out["override"] = ({"minutes_pct": ov.minutes_pct, "out_games": games_out_left(a.snapshot, ov), "note": ov.note}
+                       if ov else None)
     return out
 
 
@@ -134,6 +148,7 @@ def set_override(player_id: str, body: OverrideIn, m: Membership = Depends(membe
     row.minutes_pct = body.minutes_pct
     row.out_games = body.out_games
     row.note = body.note
+    row.updated_at = datetime.now(timezone.utc)  # games out count from this save, even one that changes nothing else
     db.add(Activity(league_id=m.league.id, kind="override",
                     message=f"{m.user.display_name} adjusted a projection: {body.note or 'no note'}",
                     payload={"player_id": player_id, "minutes_pct": body.minutes_pct, "out_games": body.out_games}))

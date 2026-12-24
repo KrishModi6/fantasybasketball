@@ -6,12 +6,18 @@ simulation captures positional fit, schedule overlap (two players whose games
 collide can't both start), bench depth, and the roster spot a 2-for-1 frees
 (filled from free agents) or costs (the weakest player is dropped).
 
-A trade is never credited with what waivers could do anyway. Each team is
-compared with its roster after filling any open spot from free agents, pickups
-come from the third-best free agent down, and a player projected below that
-free agent counts as one when he's traded away or dropped: every roster spot is
-worth at least a free agent, so packing two or three such players into a deal
-for one good player buys nothing.
+A trade is never credited with what waivers could do anyway: before and after
+it, every roster spot is worth at least a typical pickup from the next matchup
+on (fbb/rosters.py), so packing two or three streamers into a deal for one good
+player buys nothing. The odds "before" a trade are the ones Rankings shows.
+
+Points leagues measure output in fantasy points. Category leagues measure it in categories won a week
+against the rest of the league (strength.AllPlay), so piling onto a category a team already wins is worth
+little and closing a gap is worth a lot.
+
+Each side is judged on its own. The label comes from the chance its real change turns out a gain
+(fbb/uncertainty.py), and only when the change is big enough to matter: a projected gain inside the noise is
+called a fair trade, whichever way it points.
 
 The finders first compare the players changing hands. They value production above waivers, give more
 weight to top players, and account for injuries without giving a player extra trade value for a busier
@@ -24,17 +30,28 @@ from __future__ import annotations
 import math
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass, field, replace
+from datetime import timezone
 from itertools import combinations, permutations
 
-from .context import IR_STATUSES, AnalysisContext, WindowResult
+import numpy as np
+
+from .boxscore import STATS
+from .context import AnalysisContext, WindowResult
+from .rosters import FA_SKIP, SeasonRoster, pickup_pool, pickups, season_roster, season_window, season_windows
 from .schedule import date_of
-from .strength import MatchupModel, simulate_season, team_windows
+from .strength import N_SIMS, NEAR_WEEKS, AllPlay, MatchupModel, simulate_season
+from .uncertainty import Z80, chance_of_gain, change_sd, grade, verdict_of
 from .valuation import player_values, replacement_fp
 
-ADVANTAGE_PCT = 0.01  # +/-1% of rest-of-season output separates good/neutral/bad
-SIM_RUNS = 3000
+# A smaller change than this is a fair trade however sure it is: 1% of rest-of-season points, or in a category
+# league a tenth of a category a week. Either moves the chance of winning an average week by about 2.5 points.
+ADVANTAGE_PCT = 0.01
+ADVANTAGE_CATEGORIES = 0.1
+CATEGORY_MOVE = 0.03  # a category is called improved or weakened when its weekly win chance moves this much
+DROP_CHOICES = 3  # how many of its weakest players a team over its limit considers dropping
+FEW_GAMES = 10  # with fewer games this season than this, a player's projection still leans on the preseason
 # Trade finder shortlist, tuned on a 10-team demo league: these give each team a full list of
 # suggestions from about 6 partners in every package size, while keeping each team's best deal.
 PARTNER_LOSS_WEIGHT = 1.5  # how much the quick score counts the partner's raw-value loss
@@ -47,10 +64,6 @@ EVEN_SIZES = frozenset({(1, 1), (2, 2)})  # the default: the same number of play
 # Three-team rotations fully simulated per search: each runs three lineup windows (about 15 ms), so 120 take
 # about 2 s on a 10-team league, which reaches the best rotation with most partner pairs.
 THREE_TEAM_CANDIDATES = 120
-# Open roster spots are filled from free agents after skipping the best FA_SKIP: the very best go fast on
-# waivers, and in a 10-team league the top one projects about as well as the median rostered player, which
-# made giving away two or three players for one look almost free.
-FA_SKIP = 2
 # A season average over a few games says little, so the seen FP/G blends in this many games of Courtside's
 # projection: a player 1 game in at -2.0 FP/G and projected 30 is seen at 24.7, one 18 games in at 36.4 and
 # projected 40.9 at 37.4. Someone who hasn't played this season is seen at his projection.
@@ -66,6 +79,9 @@ MIN_PACKAGE_SHARE = 0.72
 # What a suggestion may cost the other team (fraction of rest-of-season output), on Courtside's projection and on
 # the season numbers they see: nothing. A suggestion has to be one Courtside thinks is fair to them too.
 MIN_PARTNER_PCT = 0.0
+# What a suggestion has to gain the team asking. In the trade backtest a smaller projected gain was a coin flip: 54% of
+# them came true in points leagues and 49% in category leagues.
+MIN_GAIN_PCT = 0.003
 # A close alternative must improve the requesting team and narrowly miss the partner's lineup threshold.
 CLOSEST_MARGIN = 0.004
 
@@ -101,8 +117,10 @@ class TradeSide:
     receives: list[str]
     auto_drops: list[str] = field(default_factory=list)
     auto_adds: list[str] = field(default_factory=list)
-    open_spot_adds: list[str] = field(default_factory=list)  # free agents the open spots get, with or without the trade
-    # [player, free agent]: players traded away or dropped who project below a pickup, compared as that pickup
+    # Free agents the team's open spots count as from the next matchup on, with or without the trade.
+    open_spot_adds: list[str] = field(default_factory=list)
+    # [player, free agent]: players in the trade (or dropped for it) who project below a typical pickup, so their
+    # spot counts as that pickup from the next matchup on
     counted_as_pickups: list[list[str]] = field(default_factory=list)
     # [player, injured player, ISO date]: dropped when the injured player comes back with no room for him, a
     # drop the trade causes (one the team faced anyway isn't listed)
@@ -112,8 +130,7 @@ class TradeSide:
     delta_ros: float = 0.0
     delta_pct: float = 0.0
     delta_per_week: float = 0.0
-    # Against the roster as it is, without swapping players below a pickup for free agents first: the number
-    # that's near the other side's, since the headline also counts what waivers could do instead.
+    # Against the roster exactly as it is, held all season.
     delta_vs_roster_per_week: float = 0.0
     delta_this_week: float = 0.0
     delta_playoffs: float = 0.0
@@ -122,80 +139,68 @@ class TradeSide:
     after_playoff_odds: float | None = None
     before_title_odds: float | None = None
     after_title_odds: float | None = None
-    verdict: str = "neutral"
+    unit: str = "points"  # what before_ros to delta_playoffs are in: "points", or "categories" won
+    # Who joins and leaves the roster in the comparison, pickups and drops included.
+    incoming: list[str] = field(default_factory=list)
+    outgoing: list[str] = field(default_factory=list)
+    delta_near_per_week: float = 0.0  # over the next NEAR_WEEKS weeks
+    before_win: float | None = None  # chance of winning an average week against an average team in the league
+    after_win: float | None = None
+    # How sure the change is: its standard deviation, an 80% range, and the chance it's a gain at all.
+    delta_sd_per_week: float = 0.0
+    range_low_per_week: float = 0.0
+    range_high_per_week: float = 0.0
+    p_gain: float = 0.5
+    grade: str = "fair"
+    verdict: str = "neutral"  # the grade in three steps: advantageous, neutral, disadvantageous
+    # Points leagues: weekly points gained or lost through each scoring stat. Category leagues: each category's
+    # chance of being won in an average week before and after.
+    stats: list[dict] = field(default_factory=list)
+    categories: list[dict] = field(default_factory=list)
+    reason: str = ""
+    advantages: list[str] = field(default_factory=list)
+    disadvantages: list[str] = field(default_factory=list)
+    risks: list[str] = field(default_factory=list)
     # The same trade on the season numbers ESPN shows (SeenContext); None in a category league.
     seen_delta_pct: float | None = None
     seen_delta_per_week: float | None = None
 
 
-def roster_capacity(ctx: AnalysisContext, team_id: int, roster: list[str]) -> int:
-    """Active slots plus IR slots that injured players on this team's roster can occupy.
+def apply_trade(ctx: AnalysisContext, team_id: int, gives: list[str], receives: list[str], pool: list[str] | None = None,
+                pick: Callable[[list[str], list[str]], str] | None = None) -> tuple[list[str], list[str], list[str]]:
+    """New roster after the trade, respecting roster size.
 
-    A player in the team's IR slot keeps it whatever his status says now: ESPN leaves a player there after
-    he's upgraded to day-to-day, so counting only OUT players made his team look a player over the limit, and
-    every trade it made dropped someone. Only his team keeps that spot: a team that gets him can't put a
-    day-to-day player on IR. This is the limit today; the lineup projection drops a player when an injured one
-    comes back with no room for him (AnalysisContext.roster_cuts).
-    """
-    slots = ctx.s.settings.roster_slots
-    active = sum(n for code, n in slots.items() if code != "IR")
-    on_ir = {e.player_id for e in ctx.s.team(team_id).roster if e.slot == "IR"}
-    injured = sum(1 for p in roster if ctx.s.players[p].injury_status in IR_STATUSES or p in on_ir)
-    return active + min(slots.get("IR", 0), injured)
-
-
-def _ros_value(ctx: AnalysisContext, pid: str) -> float:
-    return ctx.value_pg[pid] * ctx.output_games(pid)
-
-
-def pickup_pool(ctx: AnalysisContext) -> list[str]:
-    """Free agents an open roster spot can get, best first: healthy ones after the top FA_SKIP."""
-    fas = sorted((p.id for p in ctx.s.free_agents() if p.id in ctx.proj and ctx.proj[p.id].games_out < 3),
-                 key=lambda pid: -_ros_value(ctx, pid))
-    return fas[FA_SKIP:]
-
-
-def _pickups(pool: list[str], roster: list[str], n: int) -> list[str]:
-    """The next n free agents in the pool who aren't on the roster already."""
-    have = set(roster)
-    return [p for p in pool if p not in have][: max(n, 0)]
-
-
-def baseline_roster(ctx: AnalysisContext, team_id: int, pool: list[str] | None = None) -> tuple[list[str], list[str]]:
-    """What a trade is compared with: the roster with any open spot filled from free agents, and those pickups."""
-    pool = pickup_pool(ctx) if pool is None else pool
-    roster = ctx.team_roster(team_id)
-    fills = _pickups(pool, roster, roster_capacity(ctx, team_id, roster) - len(roster))
-    return roster + fills, fills
-
-
-def apply_trade(ctx: AnalysisContext, team_id: int, gives: list[str], receives: list[str],
-                pool: list[str] | None = None) -> tuple[list[str], list[str], list[str]]:
-    """New roster after the trade, from the baseline roster, respecting roster size.
-
-    Over the limit, the extra player takes an open spot (that pickup is skipped) before the weakest player
-    is dropped; under it, free agents fill the spots. An injured player the team gets goes in an empty IR
-    slot rather than costing a drop, but a trade never adds a pickup for that slot: counting it made a star
-    for an injured bench player look like a win. A team that already carries more players than its slots
-    allow isn't charged a drop for it by the trade. Returns the roster, the players dropped and the free
-    agents picked up because of the trade.
+    Over the limit, ``pick`` chooses who goes from the roster and its droppable players, weakest first (the weakest,
+    without it). An open spot takes the extra player first, and a spot the trade frees is filled from free agents.
+    An injured player the team gets goes in an empty IR slot, where he holds no spot. A team that already carries more
+    players than its slots allow isn't charged a drop for it by the trade. Returns the roster, the players dropped and
+    the free agents picked up because of the trade.
     """
     pool = pickup_pool(ctx) if pool is None else pool
-    base, fills = baseline_roster(ctx, team_id, pool)
-    capacity = lambda r: roster_capacity(ctx, team_id, r)  # noqa: E731
-    limit = capacity(base)
-    over = max(len(base) - limit, 0)
+    base = ctx.team_roster(team_id)
+    limit = ctx.roster_capacity(team_id, base)
+    over, open_before = max(len(base) - limit, 0), max(limit - len(base), 0)
     roster = [p for p in base if p not in gives] + list(receives)
     drops = []
-    while len(roster) > capacity(roster) + over:
-        unused = [p for p in roster if p in fills]
-        cands = unused or [p for p in roster if p not in receives]
-        worst = min(cands, key=lambda p: _ros_value(ctx, p))
-        roster.remove(worst)
-        if not unused:
-            drops.append(worst)
-    adds = _pickups(pool, roster, min(capacity(roster), limit) - len(roster))
+    while len(roster) > (room := ctx.roster_capacity(team_id, roster)) + over:
+        # Dropping an injured player who can sit in an IR slot frees no spot.
+        cands = sorted((p for p in roster if p not in receives
+                        and ctx.roster_capacity(team_id, [q for q in roster if q != p]) == room), key=ctx.ros_value)
+        if not cands:
+            raise ValueError("That's more players than the team's roster can hold")
+        drops.append(pick(roster, cands) if pick is not None and len(cands) > 1 else cands[0])
+        roster.remove(drops[-1])
+    adds = pickups(pool, roster, ctx.roster_capacity(team_id, roster) - len(roster) - open_before)
     return roster + adds, drops, adds
+
+
+def trades_closed(ctx: AnalysisContext) -> bool:
+    """Whether the league's trade deadline has passed, as of the data."""
+    deadline, now = ctx.s.settings.trade_deadline, ctx.s.fetched_at
+    if deadline is None or now is None:
+        return False
+    aware = lambda x: x if x.tzinfo else x.replace(tzinfo=timezone.utc)  # noqa: E731
+    return aware(now) > aware(deadline)
 
 
 def _weeks(ctx: AnalysisContext) -> float:
@@ -207,29 +212,110 @@ def _iso(ctx: AnalysisContext, day: int) -> str:
     return d.isoformat() if d else ""
 
 
-def _verdict(pct: float) -> str:
-    if pct >= ADVANTAGE_PCT:
-        return "advantageous"
-    if pct <= -ADVANTAGE_PCT:
-        return "disadvantageous"
-    return "neutral"
+def _material(side: TradeSide) -> bool:
+    """Whether a side's change is big enough to matter, however sure it is."""
+    if side.unit == "categories":
+        return abs(side.delta_per_week) >= ADVANTAGE_CATEGORIES
+    return abs(side.delta_pct) >= ADVANTAGE_PCT
+
+
+def _amount(side: TradeSide, x: float, sign: bool = True) -> str:
+    """A weekly amount in the side's unit."""
+    if side.unit == "categories":
+        return f"{x:{'+' if sign else ''},.2f} categories a week"
+    return f"{x:{'+' if sign else ''},.1f} pts/week"
+
+
+def _names(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def judge(side: TradeSide, ctx: AnalysisContext) -> TradeSide:
+    """Fills in what a side's numbers say: its label, why, and the case for and against."""
+    material = _material(side)
+    side.grade = grade(side.p_gain, material)
+    side.verdict = verdict_of(side.grade)
+    side.range_low_per_week = side.delta_per_week - Z80 * side.delta_sd_per_week
+    side.range_high_per_week = side.delta_per_week + Z80 * side.delta_sd_per_week
+    better = side.delta_ros > 0
+    odds = f"{max(side.p_gain, 1 - side.p_gain):.0%} likely to {'help' if better else 'hurt'}"
+    change = f"{_amount(side, side.delta_per_week)} for the rest of the season"
+    if side.grade != "fair":
+        side.reason = f"{change[0].upper()}{change[1:]}, and {odds} once injuries and form play out."
+    elif not material:
+        line = (f"{ADVANTAGE_CATEGORIES:.1f} categories a week" if side.unit == "categories"
+                else f"{ADVANTAGE_PCT:.0%} of rest-of-season points")
+        side.reason = f"The change is under {line} either way ({_amount(side, side.delta_per_week)}), too small to matter."
+    else:
+        side.reason = (f"Projects {_amount(side, side.delta_per_week)}, but that's within the uncertainty of the players "
+                       f"involved: only {odds}.")
+
+    good, bad = [], []
+    if material:
+        (good if better else bad).append(f"{_amount(side, side.delta_per_week)} over the rest of the season ({side.delta_pct:+.1%})")
+    if side.unit == "categories":
+        for change_kind, bucket in (("gained", good), ("improved", good), ("lost", bad), ("weakened", bad)):
+            rows = [f"{c['category']} ({c['before']:.0%} to {c['after']:.0%})" for c in side.categories if c["change"] == change_kind]
+            if rows:
+                what = {"gained": "Becomes a favorite in", "improved": "Stronger in", "lost": "No longer a favorite in",
+                        "weakened": "Weaker in"}[change_kind]
+                bucket.append(f"{what} {_names(rows)}")
+    else:
+        for bucket, rows in ((good, [r for r in side.stats if r["delta_per_week"] >= 3]),
+                             (bad, [r for r in side.stats if r["delta_per_week"] <= -3])):
+            if rows:
+                # A stat that costs points (turnovers, missed shots) helps by going down.
+                costs = lambda r: ctx.scoring.points.get(r["stat"], 0.0) < 0  # noqa: E731
+                bucket.append(f"{'Gains' if bucket is good else 'Loses'} points from " + _names(
+                    [f"{('fewer ' if bucket is good else 'more ') if costs(r) else ''}{r['stat']} ({r['delta_per_week']:+.0f} a week)"
+                     for r in rows[:3]]))
+    floor = 0.05 if side.unit == "categories" else 3.0
+    near, ros = side.delta_near_per_week, side.delta_per_week
+    if abs(near) >= floor and near * ros < 0:
+        (good if near > 0 else bad).append(f"{'Helps' if near > 0 else 'Hurts'} at first ({_amount(side, near)} over the next "
+                                           f"{NEAR_WEEKS} weeks), before the rest of the season turns the other way")
+    if side.before_title_odds is not None and abs(side.after_title_odds - side.before_title_odds) >= 0.01:
+        up = side.after_title_odds > side.before_title_odds
+        (good if up else bad).append(f"Title odds {side.before_title_odds:.0%} to {side.after_title_odds:.0%}")
+    if side.auto_drops:
+        bad.append(f"Has to drop {_names([ctx.proj[p].name for p in side.auto_drops])} to make room")
+    side.advantages, side.disadvantages = good, bad
+
+    side.risks = []
+    for pid in side.receives:
+        pr = ctx.proj[pid]
+        if pr.games_lost >= 1:
+            side.risks.append(f"{pr.name} {pr.absence()}")
+        elif pr.availability < 0.7:
+            side.risks.append(f"{pr.name} projects to play {pr.availability:.0%} of his team's games")
+        if (pr.games_played or 0) < FEW_GAMES:
+            side.risks.append(f"{pr.name} has played {pr.games_played} game{'' if pr.games_played == 1 else 's'} this season, "
+                              "so his projection still leans on the preseason")
+        elif pr.recent_fp_pg is not None and pr.season_fp_pg and abs(pr.recent_fp_pg - pr.fp_pg) >= 0.15 * pr.fp_pg:
+            hot = pr.recent_fp_pg > pr.fp_pg
+            side.risks.append(f"{pr.name} has been {'above' if hot else 'below'} his projection lately ({pr.recent_fp_pg:.1f} against "
+                              f"{pr.fp_pg:.1f} FP/G), and streaks like that mostly fade")
+    return side
 
 
 class TradeEvaluator:
-    WINDOW_CACHE = 512  # before-rosters with pickups swapped in, kept between evaluations
+    WINDOW_CACHE = 512  # projected rosters kept between evaluations
 
     def __init__(self, ctx: AnalysisContext, base_results: dict[int, WindowResult] | None = None):
+        """``base_results``: the league's season_windows, if they've been worked out already."""
         self.ctx = ctx
-        self.base = base_results or team_windows(ctx)
+        self.base = base_results or season_windows(ctx)
         self.values = player_values(ctx)
         self.pool = pickup_pool(ctx)
-        self.replacement = _ros_value(ctx, self.pool[0]) if self.pool else 0.0  # what a pickup is worth
-        self._baselines: dict[int, tuple[list[str], list[str], WindowResult]] = {}
-        self._windows: OrderedDict[tuple[int, frozenset], WindowResult] = OrderedDict()
+        self.replacement = ctx.ros_value(self.pool[0]) if self.pool else 0.0  # what a pickup is worth
+        self._rosters: dict[int, SeasonRoster] = {}
+        self._windows: OrderedDict[tuple, WindowResult] = OrderedDict()
         self._base_sim: dict | None = None
         self._completed: dict[tuple, dict] = {}  # finished trades, scored once per set of league data
         self._seen: TradeEvaluator | None = None  # the same league on the season numbers (seen()), built once
         self._market: _PackageValues | None = None
+        self._yard: AllPlay | None = None
+        self._per_value: float | None = None
         # Each player's seen FP/G, for the finder; None in a category league.
         self.seen_fp = {pid: seen_fp_pg(pr) for pid, pr in ctx.proj.items()} if ctx.is_points else None
         # One evaluator serves every request for a league, from several threads at once (the trade pages, the
@@ -250,13 +336,20 @@ class TradeEvaluator:
                 self._seen = TradeEvaluator(SeenContext(self.ctx))
             return self._seen
 
-    def baseline(self, team_id: int) -> tuple[list[str], list[str], WindowResult]:
-        """A team's comparison roster (open spots filled from free agents), those pickups, and its lineup window."""
+    def yard(self) -> AllPlay:
+        """Every team's comparison roster, week by week: what a changed roster is measured against."""
         with self._lock:
-            if team_id not in self._baselines:
-                roster, fills = baseline_roster(self.ctx, team_id, self.pool)
-                self._baselines[team_id] = (roster, fills, self._window(team_id, roster) if fills else self.base[team_id])
-            return self._baselines[team_id]
+            if self._yard is None:
+                self._yard = AllPlay(self.ctx, self.base)
+                self._per_value = 1.0 if self.ctx.is_points else self._yard.per_value()
+            return self._yard
+
+    def baseline(self, team_id: int) -> SeasonRoster:
+        """What a trade is compared with: the team's roster for the rest of the season (self.base has its window)."""
+        with self._lock:
+            if team_id not in self._rosters:
+                self._rosters[team_id] = season_roster(self.ctx, team_id, self.ctx.team_roster(team_id), self.pool)
+            return self._rosters[team_id]
 
     def package_values(self) -> _PackageValues:
         with self._lock:
@@ -264,15 +357,15 @@ class TradeEvaluator:
                 self._market = _PackageValues(self)
             return self._market
 
-    def _window(self, team_id: int, roster: list[str]) -> WindowResult:
+    def _window(self, team_id: int, r: SeasonRoster) -> WindowResult:
         # Keyed by team too: who can stay in an IR slot depends on whose slot he's in.
-        key = (team_id, frozenset(roster))
+        key = (team_id, *r.key())
         with self._lock:
             hit = self._windows.get(key)
             if hit is not None:
                 self._windows.move_to_end(key)
                 return hit
-        window = self.ctx.project_window(roster, team_id=team_id)  # outside the lock: other searches go on
+        window = season_window(self.ctx, team_id, r)  # outside the lock: other searches go on
         with self._lock:
             self._windows[key] = window
             self._windows.move_to_end(key)
@@ -280,53 +373,125 @@ class TradeEvaluator:
                 self._windows.popitem(last=False)
         return window
 
-    def _baseline_windows(self) -> dict[int, WindowResult]:
-        return {t.id: self.baseline(t.id)[2] for t in self.ctx.s.teams}
-
     def base_sim(self) -> dict:
         with self._lock:
             if self._base_sim is None:
-                self._base_sim = simulate_season(self.ctx, MatchupModel(self.ctx, self._baseline_windows()), n=SIM_RUNS)
+                self._base_sim = simulate_season(self.ctx, MatchupModel(self.ctx, self.base))
             return self._base_sim
 
-    def _side(self, team_id: int, gives: list[str], receives: list[str]) -> tuple[TradeSide, WindowResult, WindowResult]:
+    def _side(self, team_id: int, gives: list[str], receives: list[str], pool: list[str]) -> tuple[TradeSide, SeasonRoster]:
         ctx = self.ctx
-        roster, drops, adds = apply_trade(ctx, team_id, gives, receives, self.pool)
-        after = ctx.project_window(roster, team_id=team_id)
-        base_roster, fills, before = self.baseline(team_id)
-        as_is = before
-        # A player who projects below a pickup is worth no more than one: the team could swap him on waivers
-        # without trading. So the trade is compared with that swap made, not credited for it.
-        weak = [p for p in gives + drops if _ros_value(ctx, p) < self.replacement]
-        swaps = list(zip(weak, _pickups(self.pool, base_roster, len(weak))))
-        if swaps:
-            out = {p for p, _ in swaps}
-            before_roster = [p for p in base_roster if p not in out] + [fa for _, fa in swaps]
-            before = self._window(team_id, before_roster)
-        else:
-            before_roster = base_roster
-        # Drops when an injured player comes back that the trade causes: one the team faced anyway isn't news.
+        own = ctx.team_roster(team_id)
+
+        def left_with(roster: list[str], drop: str) -> float:
+            """What the team would win with him gone: points, or categories."""
+            w = self._window(team_id, season_roster(ctx, team_id, [p for p in roster if p != drop], pool))
+            return w.mean if ctx.is_points else float(self.yard().categories(team_id, w).sum())
+
+        # The lowest season value isn't always the one a team misses least: positions, schedules and categories count too.
+        roster, drops, adds = apply_trade(ctx, team_id, gives, receives, pool, pick=lambda roster, cands: max(
+            cands[:DROP_CHOICES], key=lambda p: left_with(roster, p)))
+        settled = season_roster(ctx, team_id, roster, pool)
+        after = self._window(team_id, settled)
+        baseline, before = self.baseline(team_id), self.base[team_id]
+        if not (gives and receives):
+            # A player it gets for nothing can be dropped again, and one it gives away for nothing it could have dropped.
+            change = after.mean - before.mean if ctx.is_points else (
+                self.yard().categories(team_id, after).sum() - self.yard().categories(team_id, before).sum())
+            if change < 0 if receives else change > 0:
+                settled, after = baseline, before
+        moved = {*gives, *receives, *drops}
+        spots = [[p, fa] for p, fa in dict(baseline.spots + settled.spots).items() if p in moved]
+        # Drops when an injured player comes back that the trade causes: one the team faced anyway isn't news. They're
+        # worked out on the players it would really have, not the pickups its spots count as.
+        anyway = ctx.roster_cuts(team_id, own)
         return_drops = [[p, back or "", _iso(ctx, day)]
-                        for p, (day, back) in sorted(after.cuts.items(), key=lambda x: x[1][0])
-                        if before.cuts.get(p, (None,))[0] != day]
+                        for p, (day, back) in sorted(ctx.roster_cuts(team_id, roster).items(), key=lambda x: x[1][0])
+                        if anyway.get(p, (None,))[0] != day]
         side = TradeSide(team_id=team_id, team_name=ctx.s.team(team_id).name, gives=list(gives),
-                         receives=list(receives), auto_drops=drops, auto_adds=adds, open_spot_adds=fills,
-                         counted_as_pickups=[[p, fa] for p, fa in swaps], return_drops=return_drops)
-        side.before_ros = before.mean
-        side.after_ros = after.mean
+                         receives=list(receives), auto_drops=drops, auto_adds=adds, open_spot_adds=baseline.fills,
+                         counted_as_pickups=spots, return_drops=return_drops)
+        side.incoming = [p for p in settled.roster if p not in baseline.roster]
+        side.outgoing = [p for p in baseline.roster if p not in settled.roster]
+        side.raw_value_delta = (sum(self.values[p]["ros_value"] for p in receives + adds)
+                                - sum(self.values[p]["ros_value"] for p in gives + drops))
+        as_is = self._window(team_id, SeasonRoster(own))
+        if ctx.is_points:
+            self._points_change(side, before, after, as_is)
+        else:
+            self._category_change(side, before, after, as_is)
+        moved = [(p, before) for p in side.outgoing] + [(p, after) for p in side.incoming]
+        sd = change_sd((w.points.get(p, 0.0) * self._per_value, w.starts.get(p, 0.0), self._game_sd(p)) for p, w in moved)
+        side.delta_sd_per_week = sd / _weeks(ctx)
+        side.p_gain = chance_of_gain(side.delta_ros, sd)
+        return judge(side, ctx), settled
+
+    def _game_sd(self, pid: str) -> float:
+        """How much one of his games swings around his average, in the unit trades are measured in."""
+        pr = self.ctx.proj[pid]
+        if self.ctx.is_points:
+            return pr.fp_sd
+        return self.ctx.value_pg[pid] * self._per_value * pr.fp_sd / max(pr.fp_pg, 1.0)
+
+    def _points_change(self, side: TradeSide, before: WindowResult, after: WindowResult, as_is: WindowResult) -> None:
+        ctx = self.ctx
+        weeks = _weeks(ctx)
+        week = lambda w, mp: w.by_mp.get(mp, [0.0, 0.0])[0]  # noqa: E731
+        side.before_ros, side.after_ros = before.mean, after.mean
         side.delta_ros = after.mean - before.mean
         side.delta_pct = side.delta_ros / before.mean if before.mean else 0.0
-        side.delta_per_week = side.delta_ros / _weeks(ctx)
-        side.delta_vs_roster_per_week = (after.mean - as_is.mean) / _weeks(ctx)
-        side.delta_playoffs = sum(after.by_mp.get(mp, [0, 0])[0] - before.by_mp.get(mp, [0, 0])[0]
-                                  for mp in self.playoff_mps)
+        side.delta_per_week = side.delta_ros / weeks
+        side.delta_vs_roster_per_week = (after.mean - as_is.mean) / weeks
+        side.delta_playoffs = sum(week(after, mp) - week(before, mp) for mp in self.playoff_mps)
+        near = self.yard().mps[:NEAR_WEEKS]
+        days = sum(len(ctx.matchup_days(mp)) for mp in near)
+        side.delta_near_per_week = sum(week(after, mp) - week(before, mp) for mp in near) / max(days / 7, 1e-9) if days else 0.0
         if self.this_week:
-            side.delta_this_week = sum(after.by_mp.get(ctx.s.current_matchup_period, [0, 0])[:1]) - \
-                sum(before.by_mp.get(ctx.s.current_matchup_period, [0, 0])[:1])
-        value = lambda ps: sum(self.values[p]["ros_value"] for p in ps)  # noqa: E731
-        side.raw_value_delta = (value(set(roster) - set(before_roster)) - value(set(before_roster) - set(roster)))
-        side.verdict = _verdict(side.delta_pct)
-        return side, before, after
+            cur = ctx.s.current_matchup_period
+            side.delta_this_week = week(after, cur) - week(before, cur)
+        was, now = ctx.scoring.breakdown(before.stats), ctx.scoring.breakdown(after.stats)
+        side.stats = sorted(({"stat": k, "delta_per_week": (now[k] - was[k]) / weeks} for k in now),
+                            key=lambda r: -abs(r["delta_per_week"]))
+
+    def _category_change(self, side: TradeSide, before: WindowResult, after: WindowResult, as_is: WindowResult) -> None:
+        """The same in a category league: categories won a week against the rest of the league."""
+        ctx, yard = self.ctx, self.yard()
+        side.unit = "categories"
+        was, now, plain = (yard.categories(side.team_id, w) for w in (before, after, as_is))
+        if not len(was):
+            return
+        gain = (now - was).sum(axis=1)
+        side.before_ros, side.after_ros = float(was.sum()), float(now.sum())
+        side.delta_ros = float(gain.sum())
+        side.delta_pct = side.delta_ros / side.before_ros if side.before_ros else 0.0
+        side.delta_per_week = float(gain.mean())
+        side.delta_vs_roster_per_week = float((now - plain).sum(axis=1).mean())
+        side.delta_near_per_week = float(gain[:NEAR_WEEKS].mean())
+        playoffs = np.array([mp in self.playoff_mps for mp in yard.mps])
+        side.delta_playoffs = float(gain[playoffs].sum())
+        if self.this_week and yard.mps[0] == ctx.s.current_matchup_period:
+            side.delta_this_week = float(gain[0])
+        weeks = _weeks(ctx)
+        totals = [yard.mm.scale.values(np.array([w.stats.get(k, 0.0) for k in STATS]))[0] for w in (before, after)]
+        for i, c in enumerate(ctx.scoring.categories):
+            a, b = float(was[:, i].mean()), float(now[:, i].mean())
+            change = ("gained" if a < 0.5 <= b and b - a >= CATEGORY_MOVE else "lost" if b < 0.5 <= a and a - b >= CATEGORY_MOVE
+                      else "improved" if b - a >= CATEGORY_MOVE else "weakened" if a - b >= CATEGORY_MOVE else "steady")
+            per = 1.0 if yard.mm.scale.ratio[i] else weeks
+            side.categories.append({"category": c, "before": a, "after": b, "delta": b - a, "change": change,
+                                    "before_total": float(totals[0][i]) / per, "after_total": float(totals[1][i]) / per})
+
+    def _trade_sides(self, teams: list[int], sends: dict[int, dict[str, int]], receives: dict[int, list[str]],
+                     ) -> tuple[list[TradeSide], dict[int, SeasonRoster]]:
+        """Every team's side of a trade, and the roster it plays the season out with. A free agent one of them signs for a spot
+        the trade opens isn't there for the others."""
+        claimed: set[str] = set()
+        by_team, rosters = {}, {}
+        for t in sorted(teams):
+            pool = [p for p in self.pool if p not in claimed] if claimed else self.pool
+            by_team[t], rosters[t] = self._side(t, list(sends[t]), receives[t], pool)
+            claimed.update(by_team[t].auto_adds)
+        return [by_team[t] for t in teams], rosters
 
     def evaluate(self, team_a: int, team_b: int, a_gives: list[str], b_gives: list[str], with_sim: bool = True) -> dict:
         return self.evaluate_multi({team_a: {p: team_b for p in a_gives}, team_b: {p: team_a for p in b_gives}}, with_sim)
@@ -350,29 +515,26 @@ class TradeEvaluator:
         idle = [ctx.s.team(t).name for t in teams if not sends[t] and not receives[t]]
         if len(teams) > 2 and idle:
             raise ValueError(f"{', '.join(idle)} must send or get at least one player")
-        sides: list[TradeSide] = []
-        before: dict[int, WindowResult] = {}
-        after: dict[int, WindowResult] = {}
-        for t in teams:
-            side, before[t], after[t] = self._side(t, list(sends[t]), receives[t])
-            sides.append(side)
+        sides, rosters = self._trade_sides(teams, sends, receives)
         seen = self.seen()
         if seen is not None:
-            for side in sides:
-                s, _, _ = seen._side(side.team_id, list(sends[side.team_id]), receives[side.team_id])
+            seen_sides, _ = seen._trade_sides(teams, sends, receives)
+            for side, s in zip(sides, seen_sides):
                 side.seen_delta_pct, side.seen_delta_per_week = s.delta_pct, s.delta_per_week
 
         if with_sim:
-            everyone = self._baseline_windows()
-            swapped = {t: w for t, w in before.items() if w is not everyone[t]}
-            base = (simulate_season(ctx, MatchupModel(ctx, {**everyone, **swapped}), n=SIM_RUNS) if swapped
-                    else self.base_sim())
-            new = simulate_season(ctx, MatchupModel(ctx, {**everyone, **after}), n=SIM_RUNS)
+            base = self.base_sim()
+            after = {t: self._window(t, r) for t, r in rosters.items()}
+            new = simulate_season(ctx, MatchupModel(ctx, {**self.base, **after}))
+            yard = self.yard()
             for side in sides:
+                side.before_win = yard.win_chance(side.team_id, self.base[side.team_id])
+                side.after_win = yard.win_chance(side.team_id, after[side.team_id])
                 side.before_playoff_odds = base[side.team_id]["playoff_odds"]
                 side.after_playoff_odds = new[side.team_id]["playoff_odds"]
                 side.before_title_odds = base[side.team_id]["title_odds"]
                 side.after_title_odds = new[side.team_id]["title_odds"]
+                judge(side, ctx)
 
         involved = list(dict.fromkeys([p for out in sends.values() for p in out]
                                       + [p for s in sides for p in s.auto_drops + s.auto_adds]))
@@ -383,10 +545,11 @@ class TradeEvaluator:
             "sides": [asdict(s) for s in sides],
             "players": players,
             "math": self._math(sides, sends),
-            "summary": " ".join(f"{s.team_name}: {s.delta_per_week:+,.1f} pts/week ({s.verdict})." for s in sides),
+            "summary": _summary(sides),
             "fairness": {**_fairness(sides), "reason": _balanced_reason(sides, ctx.proj, self.values)},
             "package_check": self.package_values().assess(sides),
             "adjusted": bool(ctx.s.overrides),  # scored with this league's projection overrides in it
+            "closed": trades_closed(ctx),  # past the league's trade deadline: a what-if only
         }
 
     def evaluate_completed(self, sends: dict[int, dict[str, int]], with_sim: bool = True) -> dict:
@@ -406,17 +569,17 @@ class TradeEvaluator:
             for p, to in out.items():
                 undo[to][p] = home
         ev = self.evaluate_multi(undo, with_sim)
-        sides = [_reversed_side(TradeSide(**s)) for s in ev["sides"]]
+        sides = [_reversed_side(TradeSide(**s), self.ctx) for s in ev["sides"]]
         fairness = {**_fairness(sides), "reason": _balanced_reason(sides, self.ctx.proj, self.values)}
         # The drops and pickups so far are what undoing would force, which isn't part of the trade.
-        sides = [replace(s, auto_drops=[], auto_adds=[], open_spot_adds=[], counted_as_pickups=[], return_drops=[])
-                 for s in sides]
+        sides = [judge(replace(s, auto_drops=[], auto_adds=[], open_spot_adds=[], counted_as_pickups=[], return_drops=[]),
+                       self.ctx) for s in sides]
         result = {
             **ev,
             "moves": [{"player_id": p, "from_team": t, "to_team": to} for t, out in sends.items() for p, to in out.items()],
             "sides": [asdict(s) for s in sides],
             "math": self._math(sides, sends),
-            "summary": " ".join(f"{s.team_name}: {s.delta_per_week:+,.1f} pts/week ({s.verdict})." for s in sides),
+            "summary": _summary(sides),
             "fairness": fairness,
             "completed": True,
         }
@@ -432,13 +595,14 @@ class TradeEvaluator:
             "player_id": pid, "name": pr.name, "pro_team": pr.pro_team, "positions": pr.positions,
             "fantasy_team_id": p.fantasy_team_id, "fp_pg": pr.fp_pg, "fp_sd": pr.fp_sd,
             "ros_games": v["ros_games"], "ros_points": self.ctx.ros_points(pid), "vorp": v["vorp"],
-            "injury_status": p.injury_status, "games_out": pr.games_out,
+            "injury_status": p.injury_status, "games_out": pr.games_out, "games_lost": pr.games_lost,
             "season_fp_pg": pr.season_fp_pg, "recent_fp_pg": pr.recent_fp_pg,
         }
 
     def _math(self, sides: list[TradeSide], sends: dict[int, dict[str, int]]) -> list[dict]:
         ctx = self.ctx
         steps = []
+        raw = "points" if ctx.is_points else "value (every category, scaled by how much it swings)"
         for s in sides:
             name = s.team_name
             gave = sum(self.values[p]["ros_value"] for p in s.gives)
@@ -450,65 +614,92 @@ class TradeEvaluator:
                        if to == s.team_id]
                 lines.append(f"Sends {', '.join(out) or 'nobody'}; gets {', '.join(inc) or 'nobody'}.")
             lines += [
-                f"Receives {len(s.receives)} player(s) worth {got:,.0f} projected ROS points "
-                f"(FP/G × expected games), gives {len(s.gives)} worth {gave:,.0f}: raw {got - gave:+,.0f}.",
+                f"Receives {len(s.receives)} player{'' if len(s.receives) == 1 else 's'} worth {got:,.0f} projected ROS {raw} "
+                f"({'FP/G' if ctx.is_points else 'value per game'} × expected games), gives {len(s.gives)} worth {gave:,.0f}: "
+                f"raw {got - gave:+,.0f}.",
             ]
             named = lambda ps: ", ".join(f"{ctx.proj[p].name} ({self.values[p]['ros_value']:,.0f})" for p in ps)  # noqa: E731
             if s.open_spot_adds:
-                lines.append(f"Before the trade, its open roster spot goes to a free agent, {named(s.open_spot_adds)}, so the "
-                             "trade isn't credited with a spot waivers can fill.")
+                lines.append(f"With or without the trade, its open roster spot counts as a typical pickup from the next matchup "
+                             f"on, {named(s.open_spot_adds)}, so the trade isn't credited with a spot waivers can fill.")
             if s.auto_drops:
-                lines.append(f"Roster is over the limit, so the lowest-value player is dropped: {named(s.auto_drops)}.")
+                lines.append(f"Roster is over the limit, so of its {DROP_CHOICES} lowest-value players the one it would miss "
+                             f"least is dropped: {named(s.auto_drops)}.")
             for p, fa in s.counted_as_pickups:
-                lines.append(f"{named([p])} projects below the free agent who could replace him, {named([fa])}, so he counts "
-                             "as that pickup: losing him costs no more than dropping him would.")
+                lines.append(f"{named([p])} projects below a typical pickup at his position, {named([fa])}, so he counts for "
+                             "the current matchup and his roster spot counts as that pickup after it.")
             if s.auto_adds:
                 lines.append(f"A roster spot opens and is filled from free agents (the best after the top {FA_SKIP}, who go "
                              f"fast on waivers): {named(s.auto_adds)}.")
             for p, back, day in s.return_drops:
                 when = f"on {day}" if day else "today"
                 who = f"When {ctx.proj[back].name} comes back {when}" if back else f"From {day or 'today'}"
-                lines.append(f"{who}, the roster is a player over the limit, so the lowest-value player from then on "
-                             f"is dropped: {named([p])}. An injured player holds an IR slot only while he's out.")
-            lines.append(
-                f"Optimal daily lineups over the remaining {len(ctx.days)} days: {s.before_ros:,.0f} → "
-                f"{s.after_ros:,.0f} points ({s.delta_ros:+,.0f}, {s.delta_pct:+.1%}). The gap between the raw "
-                f"and lineup-adjusted numbers is positional fit, schedule overlap and bench depth."
-            )
+                lines.append(f"{who}, the roster is a player over the limit, so its lowest-value player from then on goes, "
+                             f"unless somebody else is on IR by then: {named([p])}. An injured player holds an IR slot only "
+                             "while he's out.")
+            over = f"Optimal daily lineups over the remaining {len(ctx.days)} days"
+            if s.unit == "points":
+                lines.append(f"{over}: {s.before_ros:,.0f} → {s.after_ros:,.0f} points ({s.delta_ros:+,.0f}, {s.delta_pct:+.1%}). "
+                             "The gap between the raw and lineup-adjusted numbers is positional fit, schedule overlap and "
+                             "bench depth.")
+            else:
+                weeks = max(len(self.yard().mps), 1)
+                lines.append(f"{over}, each category against every other team: {s.before_ros / weeks:.2f} → "
+                             f"{s.after_ros / weeks:.2f} categories won a week ({s.delta_per_week:+.2f}).")
+                moved = [f"{c['category']} {c['before']:.0%} → {c['after']:.0%}" for c in s.categories if c["change"] != "steady"]
+                if moved:
+                    lines.append(f"Weekly chance of winning each category that moves: {', '.join(moved)}.")
+            if not (s.gives and s.receives) and not s.delta_ros:
+                lines.append("A player a team gets for nothing it can drop again, and one it gives away for nothing it could "
+                             "have dropped, so that never counts as a loss or a gain.")
             if s.counted_as_pickups:
-                lines.append(f"Against the roster as it is, without those waiver swaps: {s.delta_vs_roster_per_week:+,.1f} "
-                             "pts/week. Each team scores with its own lineup, so one side's loss isn't the other's gain.")
+                lines.append(f"Against the roster exactly as it is, held all season: {_amount(s, s.delta_vs_roster_per_week)}. "
+                             "Each team scores with its own lineup, so one side's loss isn't the other's gain.")
             if self.playoff_mps:
-                lines.append(f"Fantasy-playoff weeks only: {s.delta_playoffs:+,.0f} points.")
+                lines.append(f"Fantasy-playoff weeks only: {s.delta_playoffs:+,.0f} points." if s.unit == "points" else
+                             f"Fantasy-playoff weeks only: {s.delta_playoffs:+,.2f} categories.")
             if s.before_playoff_odds is not None:
-                lines.append(f"Season simulation ({SIM_RUNS:,} runs): playoff odds {s.before_playoff_odds:.0%} → "
+                lines.append(f"Season simulation ({N_SIMS:,} runs): playoff odds {s.before_playoff_odds:.0%} → "
                              f"{s.after_playoff_odds:.0%}, title odds {s.before_title_odds:.0%} → {s.after_title_odds:.0%}.")
-            lines.append(f"Verdict: {s.verdict} (threshold ±{ADVANTAGE_PCT:.0%} of rest-of-season output).")
+            lines.append(f"How sure: the players who move could turn out better or worse than projected, so the real change is "
+                         f"80% likely to land between {_amount(s, s.range_low_per_week)} and {_amount(s, s.range_high_per_week)}. "
+                         f"The chance it helps is {s.p_gain:.0%}.")
+            lines.append(f"Verdict: {s.grade}. {s.reason}")
             steps.append({"team_id": s.team_id, "team_name": name, "lines": lines})
         return steps
 
 
-def _reversed_side(s: TradeSide) -> TradeSide:
+def _summary(sides: list[TradeSide]) -> str:
+    return " ".join(f"{s.team_name}: {_amount(s, s.delta_per_week)} ({s.grade})." for s in sides)
+
+
+_REVERSED = {"gained": "lost", "lost": "gained", "improved": "weakened", "weakened": "improved", "steady": "steady"}
+
+
+def _reversed_side(s: TradeSide, ctx: AnalysisContext) -> TradeSide:
     """One team's side of a trade read the other way round: what undoing it costs is what it gave."""
     pct = (s.before_ros - s.after_ros) / s.after_ros if s.after_ros else 0.0
-    return replace(
-        s, gives=s.receives, receives=s.gives, before_ros=s.after_ros, after_ros=s.before_ros,
+    return judge(replace(
+        s, gives=s.receives, receives=s.gives, incoming=s.outgoing, outgoing=s.incoming, before_ros=s.after_ros, after_ros=s.before_ros,
         delta_ros=-s.delta_ros, delta_pct=pct, delta_per_week=-s.delta_per_week,
         delta_vs_roster_per_week=-s.delta_vs_roster_per_week, delta_this_week=-s.delta_this_week,
         delta_playoffs=-s.delta_playoffs, raw_value_delta=-s.raw_value_delta,
         before_playoff_odds=s.after_playoff_odds, after_playoff_odds=s.before_playoff_odds,
-        before_title_odds=s.after_title_odds, after_title_odds=s.before_title_odds, verdict=_verdict(pct),
+        before_title_odds=s.after_title_odds, after_title_odds=s.before_title_odds,
+        before_win=s.after_win, after_win=s.before_win, p_gain=1.0 - s.p_gain, delta_near_per_week=-s.delta_near_per_week,
+        stats=[{**r, "delta_per_week": -r["delta_per_week"]} for r in s.stats],
+        categories=[{**c, "before": c["after"], "after": c["before"], "delta": -c["delta"], "change": _REVERSED[c["change"]],
+                     "before_total": c["after_total"], "after_total": c["before_total"]} for c in s.categories],
         # x of the roster before is -x/(1+x) of the roster after
         seen_delta_pct=None if s.seen_delta_pct is None else (
             -s.seen_delta_pct / (1 + s.seen_delta_pct) if s.seen_delta_pct > -1 else 0.0),
         seen_delta_per_week=None if s.seen_delta_per_week is None else -s.seen_delta_per_week,
-    )
+    ), ctx)
 
 
 def _fairness(sides: list[TradeSide]) -> dict:
-    # "balanced" whenever no side moves past the same ±ADVANTAGE_PCT line its verdict uses, even if every
-    # side moves the same way: -0.1% and -0.2% is noise, not "lose-lose". Otherwise win-win, lose-lose, or
-    # name who comes out ahead.
+    # "balanced" whenever every side is a fair trade by its own label, even if every side moves the same way:
+    # -0.1% and -0.2% is noise, not "lose-lose". Otherwise win-win, lose-lose, or name who comes out ahead.
     if all(s.verdict == "neutral" for s in sides):
         label = "balanced"
     elif all(s.delta_ros > 0 for s in sides):
@@ -539,7 +730,12 @@ def _balanced_reason(sides: list[TradeSide], proj, values) -> str:
     roster spots are part of the answer, so comparing players would credit the wrong thing."""
     if not all(s.verdict == "neutral" for s in sides):
         return ""
-    moved = f"{'neither team' if len(sides) == 2 else 'no team'} gains or loses {ADVANTAGE_PCT:.0%} of its rest-of-season points."
+    # Either nothing big enough moves, or what moves is inside the noise.
+    nobody = "neither team" if len(sides) == 2 else "no team"
+    line = f"{ADVANTAGE_PCT:.0%} of its rest-of-season points" if sides[0].unit == "points" else (
+        f"{ADVANTAGE_CATEGORIES:.1f} categories a week")
+    moved = (f"{nobody} gains or loses {line}." if not any(_material(s) for s in sides)
+             else f"{nobody} gains or loses more than the players' own uncertainty.")
     plain = len(sides) == 2 and all(
         len(s.gives) == 1 and len(s.receives) == 1
         and not (s.auto_drops or s.auto_adds or s.counted_as_pickups or s.return_drops) for s in sides)
@@ -561,7 +757,7 @@ def _balanced_reason(sides: list[TradeSide], proj, values) -> str:
 
 def _screen_values(ctx: AnalysisContext, ev: TradeEvaluator) -> tuple[dict[str, float], dict[str, float], float]:
     """Raw ROS values, the same with nobody below a pickup (what losing each player costs), and a pickup's value."""
-    vals = {pid: _ros_value(ctx, pid) for pid in ctx.proj}
+    vals = {pid: ctx.ros_value(pid) for pid in ctx.proj}
     return vals, {pid: max(v, ev.replacement) for pid, v in vals.items()}, ev.replacement
 
 
@@ -572,8 +768,8 @@ def _seen_screen(ev: TradeEvaluator) -> tuple[dict[str, float], dict[str, float]
 
 
 def improves_requester(side: dict) -> bool:
-    """Require a projected lineup gain and protect the team on the season-average estimate."""
-    return side["delta_pct"] > 0 and worst_pct(side) >= 0
+    """Require a projected lineup gain worth the name and protect the team on the season-average estimate."""
+    return side["delta_pct"] >= MIN_GAIN_PCT and worst_pct(side) >= 0
 
 
 def holds_up(me: dict, partner: dict | list[dict], floor: float) -> bool:
@@ -625,7 +821,7 @@ class _PackageValues:
         values = {}
         for pid, pr in ctx.proj.items():
             games = scheduled.get(pr.pro_team, 0)
-            available = pr.availability * max(1 - pr.games_out / games, 0.0) if games else 0.0
+            available = pr.availability * max(1 - pr.games_lost / games, 0.0) if games else 0.0
             values[pid] = max(ctx.value_pg[pid] - waiver, 0.0) ** PACKAGE_VALUE_POWER * available
         return values
 
@@ -677,11 +873,12 @@ def _slack(ev: TradeEvaluator, team_id: int, floor: float) -> float:
     """Raw value the quick screen lets a team lose. The lineup simulation often scores a trade better for a team
     than raw value does (positions, schedules), so the screen allows PARTNER_SLACK of the loss the old 0.4%
     floor allowed even when the floor is 0, and the simulation decides."""
-    return PARTNER_SLACK * max(-floor, 0.004) * ev.base[team_id].mean
+    # Raw value is in the lineup's value units: fantasy points, or category value in a category league.
+    return PARTNER_SLACK * max(-floor, 0.004) * sum(ev.base[team_id].points.values())
 
 
 def _open_spots(ctx: AnalysisContext, team_id: int, roster: list[str]) -> int:
-    return max(roster_capacity(ctx, team_id, roster) - len(roster), 0)
+    return max(ctx.roster_capacity(team_id, roster) - len(roster), 0)
 
 
 def _spot_adjust(cost: dict[str, float], replacement: float, roster: list[str], outgoing: tuple, n_in: int,
@@ -752,7 +949,10 @@ def find_trades(ctx: AnalysisContext, team_id: int, evaluator: TradeEvaluator | 
             for get, v_in, c_in, sv_in, sc_in, package_in in their_pkgs:
                 if (len(give), len(get)) not in allowed:
                     continue
-                if v_in < 0.7 * v_out or v_in > 1.6 * v_out or not package_out.matches(package_in):
+                # A roster spot the trade frees comes back as a pickup, so it counts for the side that gets it.
+                total_in = v_in + replacement * max(len(give) - len(get), 0)
+                total_out = v_out + replacement * max(len(get) - len(give), 0)
+                if not 0.7 * total_out <= total_in <= 1.6 * total_out or not package_out.matches(package_in):
                     continue
                 my_raw, their_raw = v_in - c_out, v_out - c_in
                 my_seen, their_seen = sv_in - sc_out, sv_out - sc_in

@@ -8,8 +8,10 @@ import json
 
 import pytest
 
-from scripts import backtest_sims as B
-from scripts import daily_sims as D
+pytest.importorskip("boto3")  # requirements-dev.txt
+
+from scripts import backtest_sims as B  # noqa: E402
+from scripts import daily_sims as D  # noqa: E402
 
 
 class FakeS3:

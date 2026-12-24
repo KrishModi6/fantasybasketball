@@ -49,7 +49,10 @@ def fetch_missing_bios(player_ids: list[str], max_fetch: int = 120) -> int:
 
     with _BIO_LOCK:
         bios = _load_bios()
-        todo = [pid for pid in player_ids if pid not in bios][:max_fetch]
+        # A download that failed is tried again the next day, after the players never asked about.
+        today = date.today().isoformat()
+        todo = sorted((pid for pid in player_ids if pid not in bios or (
+            "error" in bios[pid] and bios[pid].get("tried") != today)), key=lambda pid: pid in bios)[:max_fetch]
         if not todo:
             return 0
         client = EspnClient(timeout=15)
@@ -60,7 +63,7 @@ def fetch_missing_bios(player_ids: list[str], max_fetch: int = 120) -> int:
                     # "season" dates the age: ESPN gives it as of today, and enrich_players shifts it from there.
                     bios[pid] = {"age": a.get("age"), "debut_year": a.get("debutYear"), "season": _season_now()}
                 except Exception as exc:  # noqa: BLE001 - a missing bio must never break a sync
-                    bios[pid] = {"age": None, "debut_year": None, "error": str(exc)[:60]}
+                    bios[pid] = {"age": None, "debut_year": None, "error": str(exc)[:60], "tried": today}
         finally:
             client.close()
         extra = {**_read(BIO_EXTRA), **{pid: bios[pid] for pid in todo}}

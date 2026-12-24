@@ -66,6 +66,7 @@ def league_out(db: Session, lg: League, me: LeagueMember | None = None) -> dict:
             "playoff_round_weeks": st.playoff_round_weeks,
             "acquisition_limit_per_matchup": st.acquisition_limit_per_matchup,
             "trade_deadline": st.trade_deadline.isoformat() if st.trade_deadline else None,
+            "unsupported": st.unsupported,  # what the league scores that the numbers leave out, in words
             "lineup_lock": st.lineup_lock, "current_matchup_period": snap.current_matchup_period,
             "current_period": snap.current_period,
             "today": (snap.schedule.period_dates.get(snap.current_period).isoformat()
@@ -241,12 +242,17 @@ def update_scoring(body: ScoringUpdate, m: Membership = Depends(owner_membership
     if body.roster_slots:
         snap.settings.roster_slots = {k: int(v) for k, v in body.roster_slots.items() if int(v) > 0}
     db.add(Snapshot(league_id=m.league.id, source=snap.source, data=pack_snapshot(snap)))
+    cfg = decrypt_json(m.league.connector_config)
     if m.league.source == "file":
-        cfg = decrypt_json(m.league.connector_config)
         cfg.setdefault("spec", {})["scoring"] = snap.settings.scoring.model_dump()
         if body.roster_slots:
             cfg["spec"]["roster_slots"] = snap.settings.roster_slots
-        m.league.connector_config = encrypt_json(cfg)
+    else:  # the source sends its own settings with every refresh: keep these over them
+        kept = {"scoring": snap.settings.scoring.model_dump()}
+        if body.roster_slots or "roster_slots" in cfg.get("settings", {}):
+            kept["roster_slots"] = snap.settings.roster_slots
+        cfg["settings"] = kept
+    m.league.connector_config = encrypt_json(cfg)
     db.add(Activity(league_id=m.league.id, kind="settings", message=f"{m.user.display_name} updated scoring settings"))
     db.commit()
     invalidate(m.league.id)

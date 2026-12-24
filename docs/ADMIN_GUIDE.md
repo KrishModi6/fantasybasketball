@@ -46,7 +46,7 @@ docker run -d -p 8000:8000 \
 ```
 Put it behind HTTPS (Caddy, nginx, or your host's TLS). WebSockets must be proxied (`Upgrade` headers).
 
-**Postgres.** Set `FBB_DATABASE_URL` and add `psycopg[binary]` to `server/requirements.txt`. Tables are created on startup. For schema changes beyond additive ones, introduce Alembic.
+**Postgres.** Set `FBB_DATABASE_URL`; the driver is already in `server/requirements.txt`. Tables are created on startup. For schema changes beyond additive ones, introduce Alembic.
 
 **Desktop builds.**
 - Windows: `npm run dist:win` (in `desktop/`).

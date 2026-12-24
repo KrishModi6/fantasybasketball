@@ -44,13 +44,13 @@ Base URL: your server, e.g. `http://localhost:8000`. Interactive docs (Swagger U
 ## Analytics
 | Method | Path | Returns |
 |---|---|---|
-| GET | `/api/leagues/{id}/rankings` | `{teams: TeamStrength[], scoring, as_of}`. Rank and power score (next 3 weeks), rest-of-season rank and score, pts/week, projected record, playoff/title odds, current matchup, explanation |
+| GET | `/api/leagues/{id}/rankings` | `{teams: TeamStrength[], scoring, as_of}`. Rank and power score (next 3 weeks), rest-of-season rank and score, `recent_form` (all-play win rate over the last `form_weeks` weeks), pts/week, projected record, playoff/title odds, current matchup, `previous` (`{rank, ros_rank, power_score, days_ago}` from about a week ago, or `null`) and `explanation`, which includes `strengths` and `weaknesses` (`[{kind, text}]`) |
 | GET | `/api/leagues/{id}/teams/{team_id}` | Roster with projections, expected starts and pts/week, upcoming weeks (mean ± sd), strength |
-| GET | `/api/leagues/{id}/teams/{team_id}/report` | `{weaknesses, moves (add/drop), streaming}` |
+| GET | `/api/leagues/{id}/teams/{team_id}/report` | `{weaknesses, moves, streaming}`. An add/drop move's `drop` is `null` when it needs nobody dropped, `to_ir`/`to_ir_name` is who has to move to IR first to open the spot, and `also` says who a full team then has to drop when someone comes off IR (`null` when nobody). `streaming` has `adds_used`, `adds_left`, `win_prob`, `moves` (each with `win_prob_gain` and `ros_cost`) and `plan`, a day-by-day plan for one roster spot (`steps: [{date, add, drop, games}]`), or `null` |
 | GET | `/api/leagues/{id}/teams/{team_id}/lineup?days=7` | Optimal daily lineups with a confidence per start |
-| GET | `/api/leagues/{id}/players?status=all\|fa\|rostered&pos=&q=&team_id=&sort=&limit=` | Player table |
+| GET | `/api/leagues/{id}/players?status=all\|fa\|rostered&pos=&q=&team_id=&sort=&limit=` | Player table. `week_fp_pg` and `week_fp` are his next 7 days, with his own and his teammates' injuries counted; `fp_pg` is his level for the season. `games_out` is his team's games until he's more likely back from an injury than not, `games_lost` how many the absence is expected to cost over the rest of the season (what every value counts) |
 | GET | `/api/leagues/{id}/players/{player_id}` | Full projection breakdown: sources and weights, adjustments, SHAP factors, game log, seasons, news, daily trend, override |
-| PUT / DELETE | `/api/leagues/{id}/players/{player_id}/override` | `{minutes_pct ∈ [−0.15, 0.15], out_games?, note}` (league-wide, logged) |
+| PUT / DELETE | `/api/leagues/{id}/players/{player_id}/override` | `{minutes_pct ∈ [−0.15, 0.15], out_games?, note}` (league-wide, logged). `out_games` counts from when it's saved: the player's page shows what's left, and it ends once he plays |
 | GET | `/api/leagues/{id}/breakouts?status=all\|fa\|rostered&limit=` | Breakout candidates, most likely first → `{season, players, total, on_pace, model}`. Each player has `probability` (set before the season), `last_fp_pg`, `breakout_line`, this season's `season_fp_pg` and `games_played`, `on_pace`, Courtside's `proj_fp_pg` and `reasons` (`[{factor, effect, direction}]`). `model` has the breakout definition and the backtest |
 | GET | `/api/leagues/{id}/news` | ESPN headlines with linked players |
 | GET | `/api/leagues/{id}/activity` | League feed |
@@ -60,14 +60,14 @@ A league with no data yet returns `409` from analytics endpoints, with the last 
 ## Matchups
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/leagues/{id}/matchups?matchup_period=` | Every week (played ones first, `is_final: true`) plus that week's scheduled matchups with quick (Normal-approximation) projections and win probabilities. For a week already played, `final: true` and `results` instead: each matchup's final `home_score`/`away_score` (points, or categories won), `winner` (`HOME`/`AWAY`/`TIE`, from the scores until ESPN closes the week) and `consolation`. Defaults to the current week, or the last one once the season is over |
+| GET | `/api/leagues/{id}/matchups?matchup_period=` | Every week (played ones first, `is_final: true`) plus that week's scheduled matchups with quick (Normal-approximation) projections and win probabilities (`home_cats`/`away_cats`: the categories each should win, `null` in a points league). For a week already played, `final: true` and `results` instead: each matchup's final `home_score`/`away_score` (points, or categories won), `winner` (`HOME`/`AWAY`/`TIE`, from the scores until ESPN closes the week) and `consolation`. Defaults to the current week, or the last one once the season is over |
 | GET | `/api/leagues/{id}/matchups/odds?matchup_period=&team_a=&team_b=` | How a matchup's win odds moved through its week, from team A's side. Every refresh saves the simulator's odds (default seed and 10,000 runs) for each matchup of the current week, and on a week's last day for next week's too. `points`: every saved reading (`at`, `a_win`, `b_win`, `tie`, `a_score`/`b_score` scored so far). `days`: each game day played so far with `odds`, the last reading before its first tip-off and after the previous game day's (`null` if none). `result` (`a_score`, `b_score`, `winner`: `A`/`B`/`TIE`) once the week is over. `start`/`end`: midnight US Eastern at the week's ends. `scheduled: false` (and nothing else) when the teams don't meet that week; `404` for an unknown team |
-| POST | `/api/leagues/{id}/matchups/simulate` | `{team_a, team_b, matchup_period, exclude?: [player_id], sims?: 500–20000 (default 10000), seed?}` → win/tie probabilities, score and margin histograms, per-day and per-player results (`swing`, 80% range), category table for category leagues. Any two teams can be paired, not just scheduled opponents. `422` if the week is over or the teams are the same |
+| POST | `/api/leagues/{id}/matchups/simulate` | `{team_a, team_b, matchup_period, exclude?: [player_id], sims?: 500–20000 (default 10000), seed?}` → win/tie probabilities, score and margin histograms, per-day and per-player results (`swing`, 80% range), category table for category leagues with the `most_competitive` and `deciding` categories, `key_players`, each team's `opportunities` (pickups that raise its chance the most) and `precision` (`{standard_error, half_gap, converged}`). Any two teams can be paired, not just scheduled opponents. `422` if the week is over or the teams are the same |
 
 ## Trades
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/leagues/{id}/trades/evaluate` | `{team_a, team_b, a_gives: [player_id], b_gives: [player_id]}` → `{teams, moves, sides[2], players, math, summary, fairness}`. Three-team trade: add `team_c`, `c_gives` and `send_to: {player_id: team_id}` (the team that gets each player); `sides` then has three entries. `fairness.reason` says in plain words why a balanced trade is balanced (empty for any other trade). Each side lists `auto_drops` and `auto_adds` (forced by roster size), `open_spot_adds` (free agents its open spots get either way, part of the comparison) and `counted_as_pickups` (`[player, free agent]`: players traded away or dropped who project below a pickup, valued as that pickup) |
+| POST | `/api/leagues/{id}/trades/evaluate` | `{team_a, team_b, a_gives: [player_id], b_gives: [player_id]}` → `{teams, moves, sides[2], players, math, summary, fairness}`. Three-team trade: add `team_c`, `c_gives` and `send_to: {player_id: team_id}` (the team that gets each player); `sides` then has three entries. `fairness.reason` says in plain words why a balanced trade is balanced (empty for any other trade). Each side lists `auto_drops` and `auto_adds` (forced by roster size), `open_spot_adds` (free agents its open spots get either way, part of the comparison) and `counted_as_pickups` (`[player, free agent]`: players traded away or dropped who project below a pickup, valued as that pickup). `closed` is true once the league's trade deadline has passed; the three finders below return it too |
 | GET | `/api/leagues/{id}/trades/suggestions?team_id=&sizes=1-1,2-2&partner_id=` | Ranked trade ideas for the listed package sizes (give-get, 1 to 3 each way, e.g. `sizes=3-3`). Without `sizes`: every size up to `max_give`-for-`max_get` (default 2, at most 3), or only that size with `exact=true` |
 | GET | `/api/leagues/{id}/trades/offers?team_id=&target=&target=&give=1,2,3` | What to offer for 1 to 3 players (`target`, repeated) who are all on one other team. `give` lists how many of your players an offer may include. → `{partner_id, partner_name, get, get_names, offers, closest, checked}`: `offers` are the ones the partner accepts (doesn't lose on Courtside's projection or on the season averages, and gets a player nearly as good as the best one it sends), best for you first; `closest` (only when there are none) are the refusals that came nearest. `422` with a message saying what to fix if the targets are free agents, your own players or on two teams |
 | GET | `/api/leagues/{id}/trades/asks?team_id=&player=&player=&partner_id=&get=1,2,3` | What to ask for 1 to 3 of your own players (`player`, repeated) from `partner_id`, or from every other team without it. `get` lists how many of their players a package may include. → `{partner_id, partner_name, give, give_names, offers, closest, checked}`: `offers` (each with its `partner_id`, `get` and `get_names`) are fair to both teams (on Courtside's projection and on the season averages, with the best player in the deal coming back with one nearly as good), the most for you first; `closest` (only when there are none) are the partner's refusals that came nearest. `422` with a message if the players aren't yours |
@@ -88,8 +88,15 @@ A league with no data yet returns `409` from analytics endpoints, with the last 
  "before_ros": 28777, "after_ros": 30143, "delta_ros": 1366, "delta_pct": 0.047, "delta_per_week": 57.6,
  "delta_this_week": 12.0, "delta_playoffs": 183, "raw_value_delta": -451,
  "before_playoff_odds": 0.76, "after_playoff_odds": 0.94, "before_title_odds": 0.27, "after_title_odds": 0.49,
+ "unit": "points", "grade": "strong win", "p_gain": 0.91, "delta_sd_per_week": 43.0,
+ "range_low_per_week": 2.5, "range_high_per_week": 112.7, "delta_near_per_week": 61.0,
+ "reason": "…", "advantages": ["…"], "disadvantages": ["…"], "risks": ["…"],
+ "stats": [{"stat": "REB", "delta_per_week": 12.1}], "categories": [],
  "verdict": "advantageous"}
 ```
+- `grade`: `strong win`, `moderate win`, `slight advantage`, `fair`, `slight disadvantage`, `moderate loss` or `strong loss`, from `p_gain`, the chance the trade helps this team (METHODOLOGY §6). `verdict` is its short form (`advantageous`, `neutral`, `disadvantageous`), kept for older clients.
+- `unit`: what the numbers are in, `points` or, in a category league, `categories` won. `delta_per_week` and `delta_near_per_week` (this week and the next two) are a week, `delta_ros` and `delta_playoffs` are totals, `delta_this_week` is this week's, and `delta_pct` is a share of `before_ros` (0.047 = 4.7%). `raw_value_delta` is the difference in the players' own rest-of-season value: points, or category value (G-scores) in a category league.
+- `categories` (category leagues) lists each one: `{category, before, after, delta, change, before_total, after_total}`. `before` and `after` are the chances of winning it in a week.
 
 ## Meta
 | Method | Path | Notes |
@@ -104,7 +111,7 @@ A league with no data yet returns `409` from analytics endpoints, with the last 
 `GET ws(s)://host/api/ws/leagues/{id}?token=<jwt>`. Members only; the server closes the socket with code `4401` otherwise. The server pushes JSON events; clients may send any text as a keep-alive.
 
 ```json
-{"type": "sync_started" | "sync_completed" | "sync_failed" | "trade_shared" | "trade_removed" | "trade_ruled" |
-         "member_joined" | "member_updated" | "override_changed" | "settings_changed",
+{"type": "sync_started" | "sync_completed" | "sync_failed" | "roster_moves" | "trade_shared" | "trade_removed" |
+         "trade_ruled" | "trade_voted" | "member_joined" | "member_updated" | "override_changed" | "settings_changed",
  "at": "2026-10-21T22:01:00Z", "...": "event-specific fields"}
 ```

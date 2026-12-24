@@ -1,11 +1,11 @@
 {
   "name": "courtside-desktop",
   "productName": "Courtside",
-  "version": "7.2.2",
+  "version": "7.4.0",
   "description": "Courtside fantasy basketball analytics for macOS and Windows",
   "main": "main.js",
   "author": "Courtside",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "build:web": "npm --prefix ../web run build",

@@ -1,8 +1,8 @@
 import { Link } from "react-router-dom";
 import { GamesPanel } from "../components/GamesPanel";
 import { useLeagueCtx } from "../components/Layout";
-import { Delta, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, Notice, PageHead, Panel, PlayerName, Term } from "../components/ui";
-import { count, fmt0, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, relTime, shortDate } from "../lib/format";
+import { Delta, DropName, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, Notice, PageHead, Panel, PlayerName, Term } from "../components/ui";
+import { count, fmt0, nearLabel, ordinal, pct, pctRest, powerMix, projRecord, projRecordNote, record, relTime, shortDate, weekDigits } from "../lib/format";
 import { useActivity, useClaimTeam, useNews, useRankings, useTeamReport } from "../lib/queries";
 import { useToast } from "../lib/toast";
 import type { TeamStrength } from "../lib/types";
@@ -23,6 +23,9 @@ export function OverviewPage() {
         desc={mine ? mine.explanation.summary : "League view. Claim your team to get recommendations for it."}
       />
       {myTeamId == null && s && <ClaimTeam />}
+      {s?.unsupported && s.unsupported.length > 0 && (
+        <Notice level="warn">Courtside's numbers don't fully cover your league's scoring. <Link to="league">See why</Link></Notice>
+      )}
       {rankings.error && <ErrorBox error={rankings.error} />}
       {rankings.isLoading && <LoadingBlock rows={10} />}
       {mine && (
@@ -36,14 +39,14 @@ export function OverviewPage() {
           {mine.current && (
             <Kpi k={<>Week {mine.current.matchup_period} <Term t="win_prob">win probability</Term></>} v={pct(mine.current.win_prob)}
               tone={mine.current.win_prob >= 0.5 ? "up" : "down"}
-              s={`${fmt0(mine.current.proj_score)} – ${fmt0(mine.current.opp_proj_score)} vs ${opp?.name ?? "opponent"}`} />
+              s={`${isPoints ? `${fmt0(mine.current.proj_score)} – ${fmt0(mine.current.opp_proj_score)} ` : ""}vs ${opp?.name ?? "opponent"}`} />
           )}
         </Kpis>
       )}
       {rankings.data && (
         <div className="grid cols-main" style={{ alignItems: "start" }}>
           <div className="stack">
-            {mine?.current && opp && <ThisWeek me={mine} opp={opp} />}
+            {mine?.current && opp && <ThisWeek me={mine} opp={opp} isPoints={isPoints} />}
             <Panel title="Power rankings" flush actions={<Link to="rankings" className="small">Details</Link>}>
               <div className="table-wrap">
                 <table className="data">
@@ -86,23 +89,23 @@ export function OverviewPage() {
   );
 }
 
-function ThisWeek({ me, opp }: { me: TeamStrength; opp: TeamStrength }) {
+function ThisWeek({ me, opp, isPoints }: { me: TeamStrength; opp: TeamStrength; isPoints: boolean }) {
   const c = me.current!;
   return (
     <Panel title={`Week ${c.matchup_period} matchup`} flush
       actions={<Link to={`matchups?a=${me.team_id}&b=${c.opponent_id}`} className="small">Simulate</Link>}>
       <div className="table-wrap">
         <table className="data">
-          <thead><tr><th>Team</th><th className="n"><Term t="pts_wk_team">Projected</Term></th><th className="n"><Term t="win_prob" /></th><th style={{ width: "40%" }} className="hide-sm" /></tr></thead>
+          <thead><tr><th>Team</th>{isPoints && <th className="n"><Term t="pts_wk_team">Projected</Term></th>}<th className="n"><Term t="win_prob" /></th><th style={{ width: "40%" }} className="hide-sm" /></tr></thead>
           <tbody>
             <tr className="mine">
-              <td>{me.name}</td><td className="n">{fmt0(c.proj_score)}</td><td className="n strong">{pct(c.win_prob)}</td>
+              <td>{me.name}</td>{isPoints && <td className="n">{fmt0(c.proj_score)}</td>}<td className="n strong">{pct(c.win_prob)}</td>
               <td className="hide-sm" rowSpan={2}>
                 <div className="wpbar" role="img" aria-label={`${me.name} ${pct(c.win_prob)}`}><span style={{ width: `${c.win_prob * 100}%` }} /></div>
               </td>
             </tr>
             <tr>
-              <td>{opp.name}</td><td className="n">{fmt0(c.opp_proj_score)}</td><td className="n">{pct(1 - c.win_prob)}</td>
+              <td>{opp.name}</td>{isPoints && <td className="n">{fmt0(c.opp_proj_score)}</td>}<td className="n">{pctRest(c.win_prob)}</td>
             </tr>
           </tbody>
         </table>
@@ -131,7 +134,7 @@ function ClaimTeam() {
   );
 }
 
-function QuickMoves({ teamId }: { teamId: number }) {
+export function QuickMoves({ teamId }: { teamId: number }) {
   const { league, openPlayer } = useLeagueCtx();
   const { data, isLoading } = useTeamReport(league.id, teamId);
   return (
@@ -141,14 +144,14 @@ function QuickMoves({ teamId }: { teamId: number }) {
       {data && data.moves.length > 0 && (
         <div className="table-wrap">
           <table className="data">
-            <thead><tr><th>Add</th><th>Drop</th><th className="hide-sm">Why</th><th className="n"><Term t="move_wk">Pts/wk</Term></th></tr></thead>
+            <thead><tr><th>Add</th><th>Drop</th><th className="hide-sm">Why</th><th className="n"><Term t="move_wk">{league.settings?.scoring.kind === "categories" ? "Cats/wk" : "Pts/wk"}</Term></th></tr></thead>
             <tbody>
               {data.moves.slice(0, 4).map((m) => (
-                <tr key={m.add + m.drop}>
+                <tr key={`${m.add}:${m.drop ?? ""}`}>
                   <td><PlayerName name={m.add_name} onOpen={() => openPlayer(m.add)} /></td>
-                  <td><PlayerName name={m.drop_name} onOpen={() => openPlayer(m.drop)} /></td>
+                  <td className="wrap"><DropName m={m} onOpen={openPlayer} /></td>
                   <td className="hide-sm muted">{m.reasons.join(", ")}</td>
-                  <td className="n"><Delta value={m.delta_per_week} /></td>
+                  <td className="n"><Delta value={m.delta_per_week} digits={weekDigits(league.settings?.scoring.kind)} /></td>
                 </tr>
               ))}
             </tbody>

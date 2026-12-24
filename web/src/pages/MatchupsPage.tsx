@@ -3,12 +3,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Distribution, MarginChart, OddsLine, SERIES_A, SERIES_B } from "../components/charts";
 import { useLeagueCtx } from "../components/Layout";
-import { Delta, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, PageHead, Panel, PlayerName, Term } from "../components/ui";
+import { Delta, DropName, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, PageHead, Panel, PlayerName, Term } from "../components/ui";
 import { askPath } from "../lib/ai";
 import { api } from "../lib/api";
-import { dayTime, fmt0, fmt1, pct, shortDate } from "../lib/format";
+import { dayTime, fmt0, fmt1, pct, pctRest, shortDate } from "../lib/format";
 import { useAiStatus } from "../lib/queries";
-import type { OddsHistory, SimResult, SimTeam, WeekMatchup, WeekOption, WeekResult } from "../lib/types";
+import type { OddsHistory, SimCategory, SimResult, SimTeam, WeekMatchup, WeekOption, WeekResult } from "../lib/types";
 
 interface WeekData {
   weeks: WeekOption[];
@@ -35,6 +35,8 @@ export default function MatchupsPage() {
   });
   const mp = week.data?.matchup_period ?? null;
   const final = Boolean(week.data?.final); // a week already played: its results, nothing to simulate
+  const isPoints = week.data?.scoring === "points";
+  const projHead = isPoints ? <Term t="pts_wk_team">Proj</Term> : <Term t="cats_won" />;
   const shownWeek = week.data?.weeks.find((w) => w.matchup_period === mp);
 
   // Selected pairing: URL params, else my matchup this week, else the first one. A finished week only has its
@@ -147,18 +149,18 @@ export default function MatchupsPage() {
               note="Quick estimates from the season model. Select a row to simulate it.">
               <div className="table-wrap">
                 <table className="data">
-                  <thead><tr><th>Home</th><th className="n"><Term t="pts_wk_team">Proj</Term></th><th className="n"><Term t="win_prob" /></th><th className="hide-sm" style={{ width: 140 }} /><th className="n"><Term t="win_prob" /></th><th className="n"><Term t="pts_wk_team">Proj</Term></th><th>Away</th></tr></thead>
+                  <thead><tr><th>Home</th><th className="n">{projHead}</th><th className="n"><Term t="win_prob" /></th><th className="hide-sm" style={{ width: 140 }} /><th className="n"><Term t="win_prob" /></th><th className="n">{projHead}</th><th>Away</th></tr></thead>
                   <tbody>
                     {week.data.matchups.map((m) => {
                       const active = (m.home_id === a && m.away_id === b) || (m.home_id === b && m.away_id === a);
                       return (
                         <tr key={`${m.home_id}-${m.away_id}`} className={`clickable ${active ? "selected" : ""}`} onClick={() => setPair(m.home_id, m.away_id)}>
                           <td>{m.home_name}</td>
-                          <td className="n">{fmt0(m.home_proj)}</td>
+                          <td className="n">{isPoints ? fmt0(m.home_proj) : fmt1(m.home_cats)}</td>
                           <td className="n">{pct(m.home_win_prob)}</td>
                           <td className="hide-sm"><div className="wpbar"><span style={{ width: `${m.home_win_prob * 100}%` }} /></div></td>
-                          <td className="n">{pct(1 - m.home_win_prob)}</td>
-                          <td className="n">{fmt0(m.away_proj)}</td>
+                          <td className="n">{pctRest(m.home_win_prob)}</td>
+                          <td className="n">{isPoints ? fmt0(m.away_proj) : fmt1(m.away_cats)}</td>
                           <td>{m.away_name}</td>
                         </tr>
                       );
@@ -347,12 +349,14 @@ export function OddsByDay({ data, aName, bName, now }: {
   );
 }
 
-function SimView({ r, exclude, onToggle, busy, extra }: {
+export function SimView({ r, exclude, onToggle, busy, extra }: {
   r: SimResult; exclude: string[]; onToggle: (pid: string) => void; busy: boolean; extra?: ReactNode;
 }) {
   const [ta, tb] = r.teams;
   const isPoints = r.scoring === "points";
   const accrued = r.is_current && isPoints && (ta.accrued || tb.accrued);
+  const close = r.categories?.most_competitive ?? [];
+  const deciding = r.categories?.deciding ?? [];
   return (
     <div className="stack" style={{ opacity: busy ? 0.65 : 1 }} aria-busy={busy}>
       <Kpis label="Simulation result">
@@ -382,28 +386,25 @@ function SimView({ r, exclude, onToggle, busy, extra }: {
             <MarginChart bins={r.margin.bins} hist={r.margin.hist} label="Distribution of the winning margin" />
           </Panel>
         ) : (
-          <Panel title="Categories" flush>
+          <Panel title="Categories" flush
+            note={deciding.length > 0 && <>Close categories most likely to decide the week: <strong>{deciding.join(", ")}</strong>.{close.length > 0 && <> Closest to even: {close.join(", ")}.</>}</>}>
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th>Category</th><th className="n">{ta.abbrev || "A"}</th><th className="n">Win</th><th className="n">{tb.abbrev || "B"}</th><th className="n">Win</th></tr></thead>
-                <tbody>
-                  {r.categories?.rows.map((c) => {
-                    const f = (v: number) => (c.category.endsWith("%") ? (v * 100).toFixed(1) : fmt1(v));
-                    return (
-                      <tr key={c.category}>
-                        <td>{c.category}</td>
-                        <td className="n">{f(c.a_mean)}</td>
-                        <td className={`n ${c.a_win > 0.5 ? "strong" : "muted"}`}>{pct(c.a_win)}</td>
-                        <td className="n">{f(c.b_mean)}</td>
-                        <td className={`n ${c.b_win > 0.5 ? "strong" : "muted"}`}>{pct(c.b_win)}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
+                <thead><tr><th>Category</th><th className="n">{ta.abbrev || "A"}</th><th className="n">Win</th><th className="n">{tb.abbrev || "B"}</th><th className="n">Win</th><th className="n"><Term t="cat_decides" /></th></tr></thead>
+                <tbody>{r.categories?.rows.map((c) => <CategoryRow key={c.category} c={c} />)}</tbody>
               </table>
             </div>
           </Panel>
         )}
+      </div>
+
+      <div className="grid cols-2" style={{ alignItems: "start" }}>
+        {r.key_players && r.key_players.length > 0 && <KeyPlayers r={r} />}
+        <div className="stack">
+          {r.teams.map((t, i) => t.opportunities && t.opportunities.length > 0 && (
+            <Opportunities key={t.team_id} t={t} color={i ? SERIES_B : SERIES_A} sitting={exclude.length > 0} later={!r.is_current} />
+          ))}
+        </div>
       </div>
 
       <Panel title="Day by day" flush>
@@ -417,8 +418,82 @@ function SimView({ r, exclude, onToggle, busy, extra }: {
       <p className="small muted">
         Swing: how much more often the team wins when the player has a big week (top quarter of his simulated outcomes) than a quiet one (bottom quarter).
         A fixed random seed is used, so sitting a player gives a clean before/after comparison.
+        {r.precision && <> With {r.sims.toLocaleString()} simulations the win chances can be off by about {pct(2 * r.precision.standard_error, 1)} either way.
+          {!r.precision.converged && " That's rougher than usual."}</>}
       </p>
     </div>
+  );
+}
+
+/** A category's projected totals with the range they land in 8 times in 10, and each team's chance to win it. */
+function CategoryRow({ c }: { c: SimCategory }) {
+  if (c.modelled === false) {
+    return <tr><td>{c.category}</td><td colSpan={5} className="muted">Not projected, so it counts as a coin flip.</td></tr>;
+  }
+  const f = (v: number) => (c.category.endsWith("%") ? (v * 100).toFixed(1) : fmt1(v));
+  const total = (mean: number, lo?: number, hi?: number) => (
+    <td className="n">{f(mean)}{lo != null && hi != null && <div className="tiny faint">{f(lo)}–{f(hi)}</div>}</td>
+  );
+  return (
+    <tr>
+      <td>{c.category}</td>
+      {total(c.a_mean, c.a_p10, c.a_p90)}
+      <td className={`n ${c.a_win > 0.5 ? "strong" : "muted"}`}>{pct(c.a_win)}</td>
+      {total(c.b_mean, c.b_p10, c.b_p90)}
+      <td className={`n ${c.b_win > 0.5 ? "strong" : "muted"}`}>{pct(c.b_win)}</td>
+      <td className="n muted">{pct(c.decides)}</td>
+    </tr>
+  );
+}
+
+/** The players on either side whose week moves the result the most. */
+function KeyPlayers({ r }: { r: SimResult }) {
+  const { openPlayer } = useLeagueCtx();
+  const [ta] = r.teams;
+  return (
+    <Panel title="Key players" flush>
+      <div className="table-wrap">
+        <table className="data">
+          <thead><tr><th>Player</th><th>Team</th><th className="n"><Term t="sim_pts" /></th><th className="n"><Term t="swing" /></th></tr></thead>
+          <tbody>
+            {r.key_players?.map((p) => (
+              <tr key={p.player_id}>
+                <td><PlayerName name={p.name} onOpen={() => openPlayer(p.player_id)} /></td>
+                <td><span className="legend"><i style={{ background: p.team_id === ta.team_id ? SERIES_A : SERIES_B }} />{r.teams.find((t) => t.team_id === p.team_id)?.name}</span></td>
+                <td className="n">{fmt0(p.mean)}</td>
+                <td className="n"><Delta value={p.swing * 100} digits={0} suffix="%" /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+/** The free agents who'd raise a team's chance to win the week the most. */
+function Opportunities({ t, color, sitting, later }: { t: SimTeam; color: string; sitting: boolean; later: boolean }) {
+  const { openPlayer } = useLeagueCtx();
+  return (
+    <Panel title={<span className="legend"><i style={{ background: color }} />Best pickups for {t.name}</span>} flush
+      note={sitting ? "With the players you've unchecked below sitting out." : undefined}
+      foot={later ? "In a later week an open or streamed spot already counts as a typical pickup. These would do more than that one." : undefined}>
+      <div className="table-wrap">
+        <table className="data">
+          <thead><tr><th>Add</th><th>Drop</th><th className="n">Games</th><th className="n"><Term t="win_gain" /></th></tr></thead>
+          <tbody>
+            {t.opportunities?.map((m) => (
+              <tr key={m.add}>
+                <td><PlayerName name={m.add_name} onOpen={() => openPlayer(m.add)} sub={m.on_waivers ? "waivers" : undefined} /></td>
+                <td className="wrap"><DropName m={m} onOpen={openPlayer} /></td>
+                <td className="n">{fmt1(m.games_this_week)}</td>
+                <td className="n">{m.win_prob_gain != null ? <Delta value={m.win_prob_gain * 100} suffix="%" /> : <span className="faint">–</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
   );
 }
 
@@ -468,7 +543,8 @@ function PlayerSimTable({ t, exclude, onToggle, color }: { t: SimTeam; exclude: 
               return (
                 <tr key={p.player_id} style={{ opacity: sitting ? 0.5 : 1 }}>
                   <td><input type="checkbox" checked={!sitting} onChange={() => onToggle(p.player_id)} aria-label={`${sitting ? "Play" : "Sit"} ${p.name}`} /></td>
-                  <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.player_id)} sub={p.pro_team} /></td>
+                  <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.player_id)}
+                    sub={p.pickup ? <>{p.pro_team} · <Term t="typical_pickup">typical pickup</Term></> : p.pro_team} /></td>
                   <td className="n">{fmt1(p.games)}</td>
                   <td className="n muted">{fmt1(p.starts)}</td>
                   <td className="n strong">{fmt0(p.mean)}</td>

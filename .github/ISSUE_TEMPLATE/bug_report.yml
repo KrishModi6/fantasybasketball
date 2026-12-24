@@ -1,0 +1,59 @@
+name: Bug report
+description: Something is broken, or a number looks wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Anyone can read this page.** Please leave out ESPN cookies, invite codes, admin codes and API keys."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: A picture helps. If a number looks wrong, say which player, team or trade.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: Does it also happen in the demo league?
+      placeholder: |
+        1. Open Trades
+        2. Pick two teams
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: Courtside version
+      description: It's in the top bar of the app. If you run it from the source code, give the commit.
+      placeholder: v7.4.0
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where do you use it?
+      options:
+        - Windows app
+        - Mac app
+        - Website
+        - From the source code
+    validations:
+      required: true
+  - type: dropdown
+    id: league
+    attributes:
+      label: What kind of league?
+      options:
+        - ESPN, points
+        - ESPN, categories
+        - From a file
+        - Demo league
+  - type: textarea
+    id: log
+    attributes:
+      label: Last lines of the engine log
+      description: |
+        Only if the app won't start or shows an error. In the app, choose Help > Open engine log.
+        If it won't open, the file is `%APPDATA%\Courtside\logs\engine.log` on Windows and `~/Library/Application Support/Courtside/logs/engine.log` on a Mac.
+      render: text

@@ -50,7 +50,7 @@ function PlayerBody({ p, onClose }: { p: PlayerDetail; onClose: () => void }) {
   const last = [...p.game_log].reverse().slice(-15);
   const owner = p.fantasy_team_id ? teamName(p.fantasy_team_id) : p.on_waivers ? "Waivers" : "Free agent";
   const question = p.fantasy_team_id == null
-    ? `Should I pick up ${p.name}? Who would I drop, and how many points per week would it add?`
+    ? `Should I pick up ${p.name}? Who would I drop, and how many ${isPoints ? "points" : "categories"} per week would it add?`
     : p.fantasy_team_id === myTeamId
       ? `Should I keep ${p.name}? Compare their rest-of-season value with my best waiver and trade alternatives.`
       : `Should I trade for ${p.name}? What would a fair offer from my roster be, and would it help me?`;
@@ -80,9 +80,13 @@ function PlayerBody({ p, onClose }: { p: PlayerDetail; onClose: () => void }) {
         {p.teammates && <TeammateNote t={p.teammates} name={p.name} />}
         <Kpis label="Projection summary">
           <Kpi k={isPoints ? <Term t="fp_pg">Projected FP/G</Term> : <Term t="value_pg">Value per game</Term>} v={fmt1(isPoints ? p.fp_pg : p.value_pg)}
-            s={<Term t="fp_sd">± {fmt0(p.fp_sd)} per game</Term>} />
+            s={isPoints ? <Term t="fp_sd">± {fmt0(p.fp_sd)} per game</Term> : undefined} />
+          {isPoints && (
+            <Kpi k={<Term t="week_fp_pg">Next 7 days FP/G</Term>} v={fmt1(p.week_fp_pg)}
+              s={p.week_fp_pg != null ? `${fmt0(p.week_fp)} points in ${fmt1(p.games_next7)} games` : "no games expected"} />
+          )}
           <Kpi k={<Term t="ros_games">Games left</Term>} v={fmt0(p.ros_games)}
-            s={p.games_out > 0 ? `${fmt0(p.games_out)} missed to injury` : <>{pct(p.availability)} <Term t="availability">availability</Term></>} />
+            s={p.games_lost >= 0.5 ? <>about {fmt0(p.games_lost)} <Term t="games_lost">missed to injury</Term></> : <>{pct(p.availability)} <Term t="availability">availability</Term></>} />
           <Kpi k={<Term t="ros">Rest of season</Term>} v={fmt0(p.ros_value)} s={<><Term t="over_repl">over replacement</Term> <Delta value={p.vorp} digits={0} /></>} />
           <Kpi k="Minutes" v={fmt1(p.mpg)} s="per game" />
         </Kpis>
@@ -107,10 +111,8 @@ function PlayerBody({ p, onClose }: { p: PlayerDetail; onClose: () => void }) {
           </div>
           <p className="panel-foot">
             This season: {p.games_played} game{p.games_played === 1 ? "" : "s"}{p.season_fp_pg != null ? ` at ${fmt1(p.season_fp_pg)} FP/G` : ""}, carrying {pct(p.in_season_weight)} of
-            the weight{p.in_season_weight >= 1
-              ? ": from 15 games on, last season and the preseason blend no longer count"
-              : `${p.carryover_games > 0 ? `; last season's final ${p.carryover_games} games add ${pct(p.carryover_weight)}` : ""} (updated stat by stat; steals and blocks need more games than points or rebounds)`}.
-            Weights are each source's share across stats,
+            the weight{p.carryover_games > 0 ? `; last season's final ${p.carryover_games} games add ${pct(p.carryover_weight)}` : ""} (updated
+            stat by stat; steals and blocks need more games than points or rebounds). The preseason blend fades with every game he plays. Weights are each source's share across stats,
             weighted by their value under your scoring. Result: {fmt1(p.fp_pg)} FP/G in {fmt1(p.mpg)} minutes.
           </p>
         </Panel>
@@ -337,7 +339,7 @@ function OverrideForm({ p }: { p: PlayerDetail }) {
             <input id="ov-min" type="range" min={-15} max={15} step={1} value={mins} onChange={(e) => setMins(Number(e.target.value))} />
           </div>
           <div className="field">
-            <label htmlFor="ov-out">Games out</label>
+            <label htmlFor="ov-out">Games out from now</label>
             <input id="ov-out" className="input" inputMode="numeric" value={outGames} onChange={(e) => setOutGames(e.target.value.replace(/\D/g, ""))} placeholder="From injury report" />
           </div>
           <div className="field">

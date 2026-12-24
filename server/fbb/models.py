@@ -27,6 +27,9 @@ class ScoringSettings(BaseModel):
     # Category leagues: ordered list of category keys (e.g. "FG%", "3PM", "TO").
     categories: list[str] = Field(default_factory=lambda: list(DEFAULT_CATEGORIES))
 
+    # How a week is decided: one win for the most points or categories, or a win, loss or tie for every category.
+    each_category: bool = False
+
     def fantasy_points(self, stats: dict[str, float]) -> float:
         total = 0.0
         for key, weight in self.points.items():
@@ -91,6 +94,7 @@ class Player(BaseModel):
     eligible_slots: list[str] = Field(default_factory=list)
     injury_status: str = "ACTIVE"
     injury_note: str | None = None
+    injury_note_date: date | None = None  # the day it was written
     expected_return: date | None = None
     age: float | None = None
     debut_year: int | None = None
@@ -124,6 +128,7 @@ class FantasyTeam(BaseModel):
     ties: int = 0
     points_for: float = 0
     points_against: float = 0
+    adds_used: int | None = None  # pickups made in the current matchup, when the source says
 
 
 class Matchup(BaseModel):
@@ -150,9 +155,6 @@ class ProSchedule(BaseModel):
     tipoffs: dict[int, tuple[datetime, datetime]] = Field(default_factory=dict)  # period -> first and last tip-off
     team_tips: dict[int, dict[str, datetime]] = Field(default_factory=dict)  # period -> team -> its tip-off
 
-    def teams_playing(self, period: int) -> list[str]:
-        return self.games.get(period, [])
-
     def team_games_between(self, team: str, start: int, end: int) -> int:
         return sum(1 for p in range(start, end + 1) if team in self.games.get(p, ()))
 
@@ -173,6 +175,7 @@ class LeagueSettings(BaseModel):
     trade_deadline: datetime | None = None
     lineup_lock: Literal["daily", "weekly"] = "daily"
     playoff_seeding_tiebreaker: str = "H2H_RECORD"
+    unsupported: list[str] = Field(default_factory=list)  # what the league uses that Courtside can't model, in words
 
 
 class NewsItem(BaseModel):
@@ -190,6 +193,7 @@ class PlayerOverride(BaseModel):
     player_id: str
     minutes_pct: float = 0.0  # clamped to +/-15%
     out_games: int | None = None  # override expected games missed
+    set_period: int | None = None  # the day it was set, so the games missed since count toward out_games
     note: str = ""
 
 

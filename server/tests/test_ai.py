@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("FBB_SECRET_KEY", "test-secret-key-not-for-production-use-0123456789")
 
 import pytest  # noqa: E402
 
-from app.services.ai import AIError, ModelTurn, ResponsesClient, _tool_json, run_assistant, throttle  # noqa: E402
-from app.services.ai_tools import ToolBox, ToolError  # noqa: E402
+from app.services.ai import (  # noqa: E402
+    EVIDENCE_PARTS, AIError, ModelTurn, ResponsesClient, _evidence, _tool_json, run_assistant, throttle,
+)
+from app.services.ai_tools import ToolBox, ToolError, _slim_player  # noqa: E402
 from app.services.analysis import LeagueAnalysis  # noqa: E402
 from factories import make_snapshot  # noqa: E402
+from fbb.models import ScoringSettings  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -90,6 +94,15 @@ def test_ask_and_three_team_tools(analysis):
         tb.call("three_team_trade_ideas", {"partner": "Team 1"})
 
 
+def test_the_assistant_knows_an_absence_that_ends_from_one_that_doesnt():
+    row = {k: None for k in ("name id pro_team positions fp_pg fp_sd mpg games_next7 week_fp_pg ros_value vorp season_fp_pg "
+                             "recent_fp_pg injury_status ownership_pct").split()}
+    back = lambda **r: _slim_player({**row, **r})["likely_back_after_games"]  # noqa: E731
+    assert back(games_out=6.0, games_lost=9.4, ros_games=30.1) == 6
+    assert back(games_out=53.0, games_lost=53.0, ros_games=0.0) == "not this season"
+    assert back(games_out=0.0, games_lost=0.0, ros_games=0.0) == 0
+
+
 def test_name_resolution(analysis):
     tb = ToolBox(analysis, my_team_id=None)
     assert tb.player_id("player 12") == "12"
@@ -156,6 +169,20 @@ def test_long_tool_result_keeps_whole_rows_and_valid_json():
     assert payload["trades"] == result["trades"][:len(payload["trades"])]
 
 
+def test_long_evidence_goes_on_in_the_next_message():
+    """Cut at one message's length, a question about injuries lost the injured players, who sit at the bottom of a roster."""
+    roster = {"team": "Team 1", "roster": [{"name": f"Player {i}", "injury_note": "Out with a sore knee. " * 25} for i in range(30)]}
+    messages = _evidence("team_roster", roster)
+    heads, bodies = zip(*(m["content"].split("\n", 1) for m in messages))
+    assert heads == tuple(f"Courtside evidence from team_roster, part {i} of 3:" for i in (1, 2, 3))
+    assert all(len(m["content"]) <= 8000 and m["role"] == "user" for m in messages)  # what the shared service accepts
+    assert json.loads("".join(bodies)) == roster and all(b.startswith("{") for b in bodies)  # between rows, never inside one
+    # Far too long: whole rows go, and it says so.
+    messages = _evidence("team_roster", {"roster": roster["roster"] * 9})
+    result = json.loads("".join(m["content"].split("\n", 1)[1] for m in messages))
+    assert len(messages) == EVIDENCE_PARTS and result["truncated"] and all(len(m["content"]) <= 8000 for m in messages)
+
+
 @pytest.mark.parametrize(("preset", "names", "key"), [
     ("waivers", ["waiver_recommendations"], "streaming_this_week"),
     ("matchup", ["simulate_matchup", "lineup_choices", "waiver_recommendations"], "teams"),
@@ -172,8 +199,9 @@ def test_quick_questions_receive_actual_engine_evidence_before_the_model(analysi
                            client=fake, preset=preset)
     assert [t["name"] for t in result["tools_used"] if t["ok"]] == names
     assert fake.requests[0]["tools"] == []
-    payload = json.loads(fake.requests[0]["input"][1]["content"].split("\n", 1)[1])
-    assert key in payload
+    sent = [m["content"].split("\n", 1) for m in fake.requests[0]["input"][1:]]
+    payload = json.loads("".join(body for head, body in sent if names[0] in head))
+    assert key in payload and "truncated" not in payload
 
 
 def test_assistant_gives_a_hold_decision_when_the_partner_only_accepts_costly_packages(analysis, monkeypatch):
@@ -190,6 +218,55 @@ def test_assistant_gives_a_hold_decision_when_the_partner_only_accepts_costly_pa
     evidence = json.loads(fake.requests[0]["input"][1]["content"].split("\n", 1)[1])
     assert evidence["trade_advice"] == result["trade_advice"]
     assert not evidence["offers"]
+
+
+def test_the_assistant_never_says_to_send_a_trade_after_the_deadline():
+    snap = make_snapshot()
+    snap.fetched_at = datetime(2027, 2, 1, tzinfo=timezone.utc)
+    snap.settings.trade_deadline = snap.fetched_at - timedelta(days=1)
+    tb = ToolBox(LeagueAnalysis("closed", 1, snap), my_team_id=1)
+    for tool, args in {
+        "evaluate_trade": {"other_team": "Team 2", "give": ["Player 1"], "get": ["Player 9"]},
+        "trade_ideas": {}, "trade_offers": {"players": ["Player 9"]},
+        "what_to_ask_for": {"players": ["Player 1"], "partner": "Team 2"}, "three_team_trade_ideas": {},
+    }.items():
+        advice = tb.call(tool, args)["trade_advice"]
+        assert advice["action"] == "hold" and "deadline has passed" in advice["reason"], tool
+
+
+def test_the_first_pickup_of_a_plan_says_who_goes_on_ir_first():
+    """It said the roster had an open spot, but ESPN refuses the add until the injured player is moved."""
+    snap = make_snapshot()
+    snap.players["1"].injury_status = "OUT"  # on the bench of a full roster, with the IR slot empty
+    for i, p in enumerate(snap.free_agents()[:6]):  # too few games each for one of them to be worth more than two in turn
+        p.history = [line.model_copy(deep=True) for line in snap.players["9"].history]
+    tb = ToolBox(LeagueAnalysis("ir-first", 1, snap), my_team_id=1)
+    out = tb.call("waiver_recommendations", {})["streaming_this_week"]
+    first = "nobody: move Player 1 to IR first"
+    assert out["moves"][0]["drop"] == first
+    assert out["plan_for_one_spot"]["steps"][0]["drop"] == first
+    assert all(s["drop"] != first for s in out["plan_for_one_spot"]["steps"][1:])
+
+
+def test_the_assistant_gives_the_chance_a_completed_trade_helps():
+    side = {"team_id": 1, "team_name": "Team 1", "delta_per_week": 12.0, "delta_pct": 0.01, "before_playoff_odds": 0.5,
+            "after_playoff_odds": 0.6, "before_title_odds": 0.1, "after_title_odds": 0.2, "verdict": "win",
+            "grade": "slight advantage", "p_gain": 0.6349, "unit": "points"}
+    trade = {"key": "k", "at": "2026-11-14T00:00:00+00:00", "status": "poll", "trade": {"text": "A sends X to B for Y"},
+             "numbers": {"sides": [side, {k: v for k, v in side.items() if k != "p_gain"}]}, "ruling": None}
+    tb = ToolBox(LeagueAnalysis("done", 1, make_snapshot()), my_team_id=1, league_trades=lambda: [trade])
+    # The second one was saved by an older version, which had no such chance.
+    assert [t["chance_it_helps"] for t in tb.call("league_trades", {})["trades"][0]["teams"]] == [0.63, None]
+
+
+def test_the_assistant_is_told_what_a_gain_is_counted_in():
+    snap = make_snapshot()
+    snap.settings.scoring = ScoringSettings(kind="categories", categories=["PTS", "REB", "AST", "FG%"])
+    cats, points = (ToolBox(LeagueAnalysis("units", 1, s), my_team_id=1) for s in (snap, make_snapshot()))
+    for tool, args in (("waiver_recommendations", {}), ("trade_ideas", {}), ("trade_offers", {"players": ["Player 9"]})):
+        assert "categories won" in cats.call(tool, args)["units"], tool
+        assert points.call(tool, args)["units"] == "Gains are in fantasy points.", tool
+    assert (cats._gain(0.0449), points._gain(12.349)) == (0.04, 12.3)  # a few hundredths of a category still show
 
 
 def test_lineup_evidence_names_a_real_start_and_bench_choice_on_a_date():

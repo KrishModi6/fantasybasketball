@@ -39,6 +39,12 @@ describe("the title-bar strip in the desktop app", () => {
     expect(rule(":root[data-platform] .topbar :is(a, button, select, input, label)")).toContain("no-drag");
   });
 
+  it("lets the search bar and its results take clicks, in the bar's normal flow", () => {
+    expect(rule(":root[data-platform] :is(.search, .search-pop)")).toContain("-webkit-app-region: no-drag");
+    expect(rule(".search")).toContain("position: relative"); // so the bar's padding keeps it clear of the window buttons
+    expect(rule(".search-pop")).toContain("top: calc(100% + 8px)"); // the results start below the strip
+  });
+
   it("puts nothing else at the top of the window", () => {
     // Every fixed panel: the drawer and dialog are handled above, the rest sit below the bars or at the bottom.
     const fixed = [...css.matchAll(/([^{}]+)\{([^{}]*position: fixed[^{}]*)\}/g)].map((m) => [m[1]!.trim(), m[2]!] as const);
