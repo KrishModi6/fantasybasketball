@@ -110,14 +110,15 @@ def season_roster(ctx: AnalysisContext, team_id: int, roster: list[str], pool: l
         out.spare.append(free.pop(0))
         out.spots.append((p, out.spare[-1]))
         out.leaves[p] = start
-    out.spare += free[: max(sum(ctx.s.settings.roster_slots.values()) - len(roster) - len(out.fills), 0)]
+    filled = min(len(roster) + len(out.fills), ctx.roster_capacity(team_id, roster))  # a team over its limit drops down to it
+    out.spare += free[: max(sum(ctx.s.settings.roster_slots.values()) - filled, 0)]
     out.joins = {fa: start for fa in [*out.fills, *(fa for _, fa in out.spots), *out.spare]}
     out.roster += list(out.joins)
     return out
 
 
-def season_window(ctx: AnalysisContext, team_id: int, r: SeasonRoster) -> WindowResult:
-    return ctx.project_window(r.roster, team_id=team_id, leaves=r.leaves, joins=r.joins)
+def season_window(ctx: AnalysisContext, team_id: int, r: SeasonRoster, days: list[int] | None = None) -> WindowResult:
+    return ctx.project_window(r.roster, days, team_id=team_id, leaves=r.leaves, joins=r.joins)
 
 
 def season_windows(ctx: AnalysisContext, as_is: dict[int, WindowResult] | None = None) -> dict[int, WindowResult]:

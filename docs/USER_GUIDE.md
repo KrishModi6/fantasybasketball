@@ -70,7 +70,7 @@ Check the league feed for names Courtside couldn't match. Imported rosters don't
 - **Improve my team:**
   - weak spots, ranked by points at stake;
   - add/drop moves simulated against your real lineup (never dropping the player in your IR slot, since a healthy pickup can't take his spot). With an open spot nobody is dropped, and if an injured player could move to IR to open one, it says so;
-  - this week's streaming adds, by how much each raises your chance to win the matchup, with the adds you have left. When it helps more, a **plan for one spot** says who to hold on which days. A player marked **waivers** counts only the games after his claim clears, and the player you drop for him plays until then.
+  - this week's streaming adds, by how much each raises your chance to win the matchup, with the adds you have left. When it helps more, a **plan for one spot** says who to hold on which days. A player marked **waivers** counts only the games after his claim clears, and the player you drop for him plays until then. If the player you'd drop is already playing tonight, the pickup starts tomorrow: ESPN locks a player once his game begins.
 - **Schedule:** projected score ± 1 standard deviation for upcoming weeks, including the two-week playoff rounds.
 
 **Players.** Free agents, rostered players, or everyone. Filter by position, search, and sort by projection, rest-of-season value, games next week and more. Click a player to see exactly how the projection was built:

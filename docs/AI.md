@@ -19,7 +19,7 @@ The agent runs the same code as the rest of the app (`server/app/services/ai_too
 | `three_team_trade_ideas` | The three-team finder: rotations where the user sends one player to a team, it sends one to a third, and that team sends one back |
 | `trade_offers` | What to offer for specific players on another team: offers of 1 to 3 of the user's players that the other team accepts |
 | `what_to_ask_for` | What to ask for 1 to 3 of the user's own players, from one team that wants them or from every team: packages fair to both sides (as many players back as the user gives, unless asked) |
-| `simulate_matchup` | The Monte Carlo matchup simulator (6,000 runs), with players benched if asked |
+| `simulate_matchup` | The Monte Carlo matchup simulator (10,000 runs, as on the Matchups page), with players benched if asked |
 | `lineup_choices` | Who to start and who to sit on each day left in this week's matchup |
 | `league_trades` | Trades the league has completed: each side's numbers, the league's votes and any ruling |
 | `league_news` | Recent headlines and injury changes (context only, never a reason to override the numbers) |

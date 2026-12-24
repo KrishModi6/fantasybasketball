@@ -12,7 +12,7 @@ Courtside runs on your computer: projections, power rankings, matchup simulation
 - **More in Rankings.** Arrows show who moved since a week ago, next to each team's recent form, strengths and weaknesses.
 - **Better pickups.** Add/drop suggestions use an open roster spot or an IR move before asking you to drop anyone, and say who has to go when someone comes off IR. Streaming plans stop at the pickups you have left this matchup.
 - **More ESPN leagues read correctly.** Each-category and most-categories leagues are now scored their own way. If your league uses something Courtside doesn't model, such as roto standings, League settings says so.
-- **Smaller fixes.** When a trade leaves a team over its roster limit, the player it would miss least is dropped, not always the one with the lowest total. A player you get for nothing never counts against you, and holding an injured one now costs what a pickup in his IR slot would bring. A number of games you set for an injured player now counts down as his team plays. After your league's trade deadline, **Trades** says so.
+- **Smaller fixes.** When a trade leaves a team over its roster limit, the player it would miss least is dropped, not always the one with the lowest total. A player you get for nothing never counts against you, and holding an injured one now costs what a pickup in his IR slot would bring. A number of games you set for an injured player now counts down as his team plays. A game that has already started stays with the team it started for, whatever you trade or pick up that night. After your league's trade deadline, **Trades** says so.
 
 ## In 7.2.2
 

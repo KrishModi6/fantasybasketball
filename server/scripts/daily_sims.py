@@ -39,6 +39,9 @@ from scripts import backtest_sims as B  # noqa: E402
 from scripts.push_tracking_s3 import BAD_CREDENTIALS, credentials_hint, default_bucket  # noqa: E402
 
 FUNCTION = "courtside-sims"
+# The last version that changed what the sims play or how they're scored. It's in the pool's name, so redeploying in
+# the middle of a week starts a new pool instead of mixing two versions in one report.
+ENGINE = "7.4"
 # About $60 a month of Lambda at list price: 2 runs a day of 75,000 GB-seconds, $0.0000133334 per GB-second
 # (37,500, about $30 a month, from 2026-11-14 to 2026-11-28; 25,000 for the first run, 6:30 PM on 2026-11-14).
 BUDGET_GBS = 75_000
@@ -49,8 +52,9 @@ STEP_DOWN = date(2027, 2, 1)
 LATER_BUDGET_GBS = 37_500
 # What one league costs per finished week at the app's 10,000 draws: 3,008 MB times its share of an
 # invocation's billed time. Measured on courtside-sims on 2026-11-14 with 2 leagues an invocation in week 3:
-# 6.7 cold, 6.1 warm (docs/AWS.md, section 4). Check it against real runs' REPORT lines now and then.
-GBS_PER_LEAGUE_WEEK = 6.5
+# 6.7 cold, 6.1 warm, so 6.5 (docs/AWS.md, section 4). 7.4 takes 9 to 16% longer a league on a PC, so 7.3 until it's
+# measured there. Check it against real runs' REPORT lines now and then.
+GBS_PER_LEAGUE_WEEK = 7.3
 LEAGUES = 32  # the fewest a run adds
 # The largest a pool grows. A week's pool holds about 14 runs' batches (about 160,000 league-weeks), so this
 # only stops week 1's; the report reads 11,530 leagues of week 5 in under a minute with about 200 MB.
@@ -107,7 +111,7 @@ def check(session: boto3.Session, bucket: str, season: int, leagues: int | None 
         weeks = int(json.load(f)["weeks"])
     today = datetime.now(EASTERN).date()
     day = today.isoformat()
-    run = f"daily-{season}-w{weeks}"
+    run = f"daily-{season}-w{weeks}-{ENGINE}"
     s3 = session.client("s3")
     # Retries with backoff when Lambda is busy: the project runs at most 10 functions at once.
     lam = session.client("lambda", config=Config(read_timeout=900, retries={"mode": "standard", "max_attempts": 10}))

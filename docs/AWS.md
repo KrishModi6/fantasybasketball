@@ -297,7 +297,7 @@ checks the app as shipped against this season's finished matchup weeks:
 1. It rebuilds this season's projections week by week from ESPN's games so far, the same way as for
    past seasons, and uploads them to `sims/inputs/inputs_<season>.json.gz`.
 2. `{"action": "report"}` to `courtside-sims` scores every synthetic league played so far through
-   those weeks (the pool, `sims/results/daily-<season>-w<weeks>/`, settings `"app"`) and writes
+   those weeks (the pool, `sims/results/daily-<season>-w<weeks>-<version>/`, settings `"app"`) and writes
    `sims/daily/<season>/<day>.json` and `latest.json`: Brier score, log loss and calibration of the
    weekly win odds, how often the 80% ranges held, and the bias of projected scores, overall and week
    by week.
@@ -309,8 +309,8 @@ checks the app as shipped against this season's finished matchup weeks:
 The batch is sized to a budget (since 2026-11-14): `BUDGET_GBS` = 75,000 GB-seconds a run since
 2026-11-28 (37,500 before that, and 25,000 for the first run, 6:30 PM on 2026-11-14), stepping down to
 `LATER_BUDGET_GBS` = 37,500 from `STEP_DOWN` (2027-02-01, US Eastern) so the credits last, divided by what a
-league costs, `GBS_PER_LEAGUE_WEEK` per finished week (6.5, measured; see Cost), so about 11,500 leagues
-a run after week 1 and about 600 by week 19, never fewer than 32. Each league simulates every
+league costs, `GBS_PER_LEAGUE_WEEK` per finished week (7.3; see Cost), so about 10,300 leagues
+a run after week 1 and about 540 by week 19, never fewer than 32. Each league simulates every
 matchup with 10,000 draws, as the app does (the study uses 2,000). A pool stops growing at 100,000
 leagues, which only week 1's pool reaches. The report reads the pool one file at a time into columns
 of numbers (`WeeklyRows` in `backtest_sims.py`), so its memory stays small: 11,530 leagues of week 5
@@ -360,7 +360,10 @@ Since 2026-11-01 the PC no longer needs AWS rights for this. The `run-daily-sims
 key in 1b can again only replace `live_<season>.json.gz`.
 
 **After a release.** Both functions run the code from the package they were deployed with, so rebuild
-and redeploy both after a release that changes `fbb/` or these scripts: build from `main`'s tree,
+and redeploy both after a release that changes `fbb/` or these scripts, `courtside-sims` first (older sims
+code can't always read the inputs a newer `courtside-daily-prep` writes: 7.2.2's can't read 7.4's). When the
+release changes what the sims play or how they're scored, set `ENGINE` in `daily_sims.py` to its version: it's part
+of the pool's name, so the week's report doesn't mix two versions. Build from `main`'s tree,
 upload over `sims/code/sims_lambda.zip` and `sims/code/daily_prep.zip`, then
 `aws lambda update-function-code --function-name <name> --s3-bucket <bucket> --s3-key <key>
 --s3-object-version <the upload's version>`.
@@ -401,7 +404,8 @@ Feb 1 and about $30 on 2027-03-31. Check the balance against that pace now and t
 `daily_sims.py` and redeploy `courtside-daily-prep`. `GBS_PER_LEAGUE_WEEK` comes from two
 2-league canaries on 2026-11-14 in
 week 3, at 10,000 draws: 13.6 s billed cold and 12.4 s warm at 2.94 GB, so 6.7 and 6.1 GB-seconds a
-league-week (the first estimate, 9.5, would have spent about $14 a month). If a run's REPORT lines in
+league-week (the first estimate, 9.5, would have spent about $14 a month). It was 6.5 until 7.4, whose
+engine takes 9 to 16% longer a league on a PC: 7.3 is that estimate, to check once 7.4 runs there. If a run's REPORT lines in
 `/aws/lambda/courtside-sims` add up to much more or less than `BUDGET_GBS`, change it and
 redeploy `courtside-daily-prep`. To spend less,
 lower `BUDGET_GBS`; to stop the growth, set it to 0 (each run then adds 32 leagues). `courtside-daily-prep` adds 40 s to a few minutes at 1 GB a morning plus

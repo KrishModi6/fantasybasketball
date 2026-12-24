@@ -7,7 +7,7 @@ skipped, so an invocation can safely be sent again.
 
 Event: {"run": "r1", "tasks": [[2026, 0, 0], [2026, 0, 1]]}  (season, league, config group)
        {"run": "r1", "action": "merge"}  -> one file with every league of the run
-       {"run": "daily-2027-w3", "action": "report", "season": 2027, "day": "2026-11-01"}
+       {"run": "daily-2027-w3-7.4", "action": "report", "season": 2027, "day": "2026-11-01"}
            -> the daily check's summary, sims/daily/<season>/<day>.json and latest.json (scripts/daily_sims.py)
 
 The simulator never touches the app's xFP model or ESPN client, so LightGBM, joblib and httpx aren't in

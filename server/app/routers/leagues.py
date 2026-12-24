@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from fbb.connectors.base import ConnectorError
@@ -287,6 +287,20 @@ def sync_now(background: BackgroundTasks, auto: bool = False, m: Membership = De
 # ---- members & invites ---------------------------------------------------------
 
 
+def _claimed_by_another(db: Session, league_id: str, team_id: int, user_id: str) -> LeagueMember | None:
+    """The other member who has the team, if one does. Holds the league's row until the caller commits, so two people
+    claiming a team at the same moment can't both find it free."""
+    db.execute(update(League).where(League.id == league_id).values(name=League.name),
+               execution_options={"synchronize_session": False})
+    return db.scalar(select(LeagueMember).where(LeagueMember.league_id == league_id, LeagueMember.team_id == team_id,
+                                                LeagueMember.user_id != user_id))
+
+
+def _is_team(db: Session, league_id: str, team_id: int) -> bool:
+    row = latest_snapshot_row(db, league_id)
+    return row is not None and team_id in {t.id for t in unpack_snapshot(row.data).teams}
+
+
 @router.get("/leagues/{league_id}/members")
 def members(m: Membership = Depends(membership)):
     return [{"user_id": x.user_id, "display_name": x.user.display_name, "role": x.role, "team_id": x.team_id,
@@ -296,14 +310,10 @@ def members(m: Membership = Depends(membership)):
 @router.post("/leagues/{league_id}/members/me/team")
 def claim_team(body: ClaimTeam, m: Membership = Depends(membership), db: Session = Depends(get_db)):
     if body.team_id is not None:
-        taken = db.scalar(select(LeagueMember).where(LeagueMember.league_id == m.league.id,
-                                                     LeagueMember.team_id == body.team_id,
-                                                     LeagueMember.user_id != m.user.id))
-        if taken:
-            raise HTTPException(409, "Another member already manages that team")
-        row = latest_snapshot_row(db, m.league.id)
-        if row is None or body.team_id not in {t.id for t in unpack_snapshot(row.data).teams}:
+        if not _is_team(db, m.league.id, body.team_id):
             raise HTTPException(404, "No such team in this league")
+        if _claimed_by_another(db, m.league.id, body.team_id, m.user.id):
+            raise HTTPException(409, "Another member already manages that team")
     m.member.team_id = body.team_id
     db.add(Activity(league_id=m.league.id, kind="member",
                     message=f"{m.user.display_name} {'claimed a team' if body.team_id else 'released their team'}",
@@ -321,10 +331,9 @@ def update_member(user_id: str, body: MemberUpdate, m: Membership = Depends(owne
     if target is None:
         raise HTTPException(404, "Member not found")
     if body.team_id is not None:
-        clash = db.scalar(select(LeagueMember).where(LeagueMember.league_id == m.league.id,
-                                                     LeagueMember.team_id == body.team_id,
-                                                     LeagueMember.user_id != user_id))
-        if clash:
+        if not _is_team(db, m.league.id, body.team_id):
+            raise HTTPException(404, "No such team in this league")
+        if clash := _claimed_by_another(db, m.league.id, body.team_id, user_id):
             clash.team_id = None
         target.team_id = body.team_id
     if body.role:
@@ -417,11 +426,9 @@ def accept_invite(code: str, body: ClaimTeam | None = None, user: User = Depends
                                                     LeagueMember.user_id == user.id))
     if existing is None:
         member = LeagueMember(league_id=inv.league_id, user_id=user.id, role="member")
-        if body and body.team_id is not None:
-            taken = db.scalar(select(LeagueMember).where(LeagueMember.league_id == inv.league_id,
-                                                         LeagueMember.team_id == body.team_id))
-            if not taken:
-                member.team_id = body.team_id
+        if body and body.team_id is not None and _is_team(db, inv.league_id, body.team_id) and not _claimed_by_another(
+                db, inv.league_id, body.team_id, user.id):
+            member.team_id = body.team_id
         db.add(member)
         inv.uses += 1
         db.add(Activity(league_id=inv.league_id, kind="member", message=f"{user.display_name} joined the league"))

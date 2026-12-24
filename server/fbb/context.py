@@ -221,9 +221,10 @@ class AnalysisContext:
         self._lineups: dict[tuple, tuple[dict[str, int], list[str], dict[str, float]]] = {}
         self._team_played: dict[str, int] = {}
         self._league_gp: float | None = None
-        self._rostered = {e.player_id for t in snapshot.teams for e in t.roster}
+        self._rostered = {e.player_id: t.id for t in snapshot.teams for e in t.roster}  # player -> his fantasy team
         self._first_day: dict[str, int] = {}
         self._locked: dict[int, dict[str, int | None]] = {}
+        self._under_way: dict[int, dict[str, tuple[float, float, float]]] = {}
         self._feed_today: set[str] | None = None
         self._pro_rosters: dict[str, list[str]] | None = None
         self._mates_of: dict[str, Mates | None] = {}
@@ -308,22 +309,33 @@ class AnalysisContext:
         played = self._minutes_today(pid)
         return min(left, max(0.0, 1 - played / max(self.proj[pid].mpg, 1.0))) if played else left
 
+    def started(self, pid: str) -> bool:
+        """Whether his game today has tipped off."""
+        team = self.s.players[pid].pro_team
+        return self.s.current_period in self.team_days.get(team, ()) and (
+            self.today_state(team) in ("live", "final") or self._minutes_today(pid) > 0)
+
+    def under_way(self, team_id: int) -> dict[str, tuple[float, float, float]]:
+        """The games today that have started with a player of the team's in them: player -> his game, as in _games()."""
+        if team_id not in self._under_way:
+            today = self.s.current_period
+            self._under_way[team_id] = {
+                pid: (q, f, again) for pid in self.team_roster(team_id) if self.started(pid)
+                for d, q, f, again in self._games(pid) if d == today}
+        return self._under_way[team_id]
+
     def locked_today(self, team_id: int) -> dict[str, int | None]:
         """A team's players whose game today has started, which locks them where they are: player -> the lineup
         slot he holds (an index into slots.slots), or None on the bench, where nothing he does counts. Empty when
         the source doesn't say who's in the lineup."""
         if team_id in self._locked:
             return self._locked[team_id]
-        roster, today = self.s.team(team_id).roster, self.s.current_period
+        roster = self.s.team(team_id).roster
         out: dict[str, int | None] = {}
         if any(e.slot not in NON_STARTING_SLOTS for e in roster):
             free = list(range(self.slots.n))
             for e in roster:
-                p = self.s.players.get(e.player_id)
-                if p is None or today not in self.team_days.get(p.pro_team, ()):
-                    continue
-                if self.today_state(p.pro_team) not in ("live", "final") and not (
-                        e.player_id in self.proj and self._minutes_today(e.player_id)):
+                if e.player_id not in self.s.players or not self.started(e.player_id):
                     continue
                 if e.slot in NON_STARTING_SLOTS:
                     out[e.player_id] = None
@@ -730,8 +742,9 @@ class AnalysisContext:
 
         Starters are chosen by expected value. When a starter sits (injury,
         rest), the best playing bench player who fits fills the vacancy; that
-        depth value is credited in expectation (lineup.fill_ins). A player whose
-        game today has started stays in the slot he's in. With ``team_id``, the roster keeps to that
+        depth value is credited in expectation (lineup.fill_ins). With ``team_id``, a
+        game today that has started belongs to the team he was on at tip-off, in the
+        slot he's in, whatever a move does to the roster; and the roster keeps to that
         team's limits: when an injured player comes back with no room, its
         weakest player goes, so he plays only as long as that hasn't happened
         (returns). Pickups play from their first_day. ``leaves`` are players
@@ -747,12 +760,15 @@ class AnalysisContext:
         res.roster = roster
         returns = self.returns(team_id, roster, leaves, joins) if team_id is not None else Returns()
         res.cuts = returns.cuts
-        val = {pid: self.value_pg[pid] for pid in roster}
-        fp = {pid: self.proj[pid].fp_pg for pid in roster}
-        sd = {pid: self.proj[pid].fp_sd for pid in roster}
         n_slots = self.slots.n
         today = self.s.current_period
-        locked = self.locked_today(team_id) if team_id is not None and today in days else {}
+        tonight = team_id is not None and today in days
+        under_way = {p: g for p, g in self.under_way(team_id).items() if p not in sits} if tonight else {}
+        people = roster + [pid for pid in under_way if pid not in roster]
+        val = {pid: self.value_pg[pid] for pid in people}
+        fp = {pid: self.proj[pid].fp_pg for pid in people}
+        sd = {pid: self.proj[pid].fp_sd for pid in people}
+        locked = self.locked_today(team_id) if tonight else {}
         # day -> player -> (chance he plays, his form, how much likelier after playing before: _games)
         playing: dict[int, dict[str, tuple[float, float, float]]] = {d: {} for d in days}
         for pid in roster:
@@ -763,8 +779,10 @@ class AnalysisContext:
             for d, prob, f, again in self._games(pid):
                 if start <= d < gone and d in playing:
                     here = 1.0 if stays is None else stays.get(d, 1.0)
-                    if here > 1e-6:
+                    if here > 1e-6 and not (tonight and d == today and self._rostered.get(pid) != team_id and self.started(pid)):
                         playing[d][pid] = prob * here, f, again * here
+        if under_way:
+            playing[today].update(under_way)
         # matchup period -> player -> his games in the lineup: at his form (sums of q f, q f^2 and the variance of
         # whether he starts them, q the chance he does) and as they are.
         volume: dict[int, dict[str, list[float]]] = {}
@@ -832,7 +850,7 @@ class AnalysisContext:
             res.by_mp[mp] = [mean, var]
             res.mean += mean
             res.var += var
-            if not track_stats:
+            if not track_stats or not players:  # nobody: the games left are all but over
                 continue
             events = [self.events(pid) for pid in players]
             g = np.array(list(players.values()))

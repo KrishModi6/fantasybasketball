@@ -730,8 +730,8 @@ def _cover(ctx: AnalysisContext, team_id: int, res: WindowResult) -> dict:
         return {"cover": 0.0, "cover_player": None}
     r = season_roster(ctx, team_id, ctx.team_roster(team_id))
     own = [p for p in r.roster if p not in r.spare]
-    all_of, without = (sum(ctx.project_window(ps, team_id=team_id, leaves=r.leaves, joins=r.joins).points.values())
-                       for ps in (own, [p for p in own if p != top]))
+    all_of, without = (sum(ctx.project_window(ps, team_id=team_id, leaves=r.leaves, joins=r.joins, sits=sits).points.values())
+                       for ps, sits in ((own, ()), ([p for p in own if p != top], (top,))))  # sits: not even in a game he's in now
     lost = all_of - without
     return {"cover": min(1.0, max(0.0, 1.0 - lost / res.points[top])), "cover_player": ctx.s.players[top].name}
 
@@ -790,7 +790,8 @@ def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowRe
         # Over every week left, against every other team.
         shares = yard.categories(team_id, res)
         chance = shares.mean(axis=0) if len(shares) else np.full(len(ctx.scoring.categories), 0.5)
-        ex["category_win_prob"] = [{"category": c, "win_prob": float(p)} for c, p in zip(ctx.scoring.categories, chance)]
+        ex["category_win_prob"] = [{"category": c, "win_prob": float(p)} for c, p, known in zip(
+            ctx.scoring.categories, chance, CategoryScale(ctx.scoring.categories).modelled) if known]
     total = sum(res.points.values()) or 1.0
     top = sorted(res.points.items(), key=lambda x: -x[1])
     own = set(ctx.team_roster(team_id))
@@ -826,7 +827,7 @@ def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowRe
                   "top3_share": sum(v for _, v in top[:3]) / total}
     roster = ctx.team_roster(team_id)
     inj = []
-    for pid in roster:
+    for pid in roster if ctx.days else ():  # with no games left, nobody misses any
         pr = ctx.proj[pid]
         if pr.games_lost >= 0.5:
             inj.append({"player_id": pid, "name": pr.name, "status": ctx.s.players[pid].injury_status,

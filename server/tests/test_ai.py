@@ -16,6 +16,7 @@ from app.services.ai import (  # noqa: E402
 from app.services.ai_tools import ToolBox, ToolError, _slim_player  # noqa: E402
 from app.services.analysis import LeagueAnalysis  # noqa: E402
 from factories import make_snapshot  # noqa: E402
+from fbb.matchup_sim import MatchupSimulator  # noqa: E402
 from fbb.models import ScoringSettings  # noqa: E402
 
 
@@ -68,6 +69,12 @@ def test_every_tool_returns_json(analysis):
         json.dumps(out)  # must serialise for the model
     assert len(tb.call("free_agents", {"limit": 5})["players"]) == 5
     assert tb.call("league_overview", {})["teams"][0]["rank"] == 1
+
+
+def test_the_assistant_gives_the_odds_the_matchups_page_shows(analysis):
+    said = ToolBox(analysis, my_team_id=1).call("simulate_matchup", {"week": 2, "team_b": "Team 2"})
+    page = MatchupSimulator(analysis.ctx).simulate(1, 2, 2)
+    assert [t["win_prob"] for t in said["teams"]] == [round(t["win_prob"], 3) for t in page["teams"]]
 
 
 def test_three_team_trade_tool(analysis):

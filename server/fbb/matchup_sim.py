@@ -90,7 +90,9 @@ class MatchupSimulator:
         plans = []
         n_slots = ctx.slots.n
         today = ctx.s.current_period
-        locked = ctx.locked_today(team_id) if team_id is not None and today in days else {}
+        tonight = team_id is not None and today in days
+        locked = ctx.locked_today(team_id) if tonight else {}
+        under_way = ctx.under_way(team_id) if tonight else {}
         for d in days:
             held = locked if d == today else {}
             taken = sum(1 << j for j in held.values() if j is not None)
@@ -98,7 +100,8 @@ class MatchupSimulator:
             cands, probs, backs, forms, items, pushed = [], [], [], [], [], []
             goes = returns.on(d)
             for i, pl in enumerate(players):
-                here = stays[i].get(d, 1.0)
+                started = d == today and pl.pid in under_way  # his team's tonight, over its limit or not
+                here = 1.0 if started else stays[i].get(d, 1.0)
                 gone = pl.pid in exclude or here < 1e-6 or d < ctx.first_day(pl.pid)
                 prob = 0.0 if gone else ctx.p_play(pl.pid).get(d, 0.0)
                 if prob > 0 and held.get(pl.pid, 0) is not None:  # None: locked on the bench
@@ -107,7 +110,7 @@ class MatchupSimulator:
                         fixed[len(cands)] = held[pl.pid]
                     else:
                         items.append((len(cands), ctx.value_pg[pl.pid] * f * prob * here, ctx.mask[pl.pid] & ~taken))
-                    if pl.pid in goes:
+                    if pl.pid in goes and not started:
                         injured, spare, healthy = goes[pl.pid]
                         injured, at = [p for p in injured if p in index], ctx.days.index(d)
                         back = np.array([ctx.returned(p)[at] for p in injured])

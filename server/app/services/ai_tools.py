@@ -184,7 +184,7 @@ class ToolBox:
                "to team Q, and Q sends one back. Rotations that help the user and that both other teams gain from, on "
                "projections and season averages.", {"team": team, "partner": {"type": "string", "description": "Optional: only rotations that "
                                                                                       "include this team."}}),
-            fn("simulate_matchup", "Monte Carlo simulation (6,000 runs) of a head-to-head week: win probabilities, score "
+            fn("simulate_matchup", "Monte Carlo simulation (10,000 runs) of a head-to-head week: win probabilities, score "
                "ranges, swing players and what happens if players sit.", {
                    "team_a": {"type": "string", "description": "Defaults to the user's team."},
                    "team_b": {"type": "string", "description": "Defaults to team A's scheduled opponent."},
@@ -550,7 +550,7 @@ class ToolBox:
             b = m.away_team_id if m.home_team_id == a else m.home_team_id
         exclude = {self.player_id(p) for p in (sit or [])}
         try:
-            r = MatchupSimulator(self.ctx).simulate(a, b, mp, exclude, n=6000)
+            r = MatchupSimulator(self.ctx).simulate(a, b, mp, exclude)
         except ValueError as exc:
             raise ToolError(str(exc)) from exc
         out = {"week": mp, "dates": [r["start"], r["end"]], "days_left": r["days_simulated"], "tie_prob": _r(r["tie_prob"], 3),

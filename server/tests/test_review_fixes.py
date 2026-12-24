@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import json
 import threading
+import time as clock
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 
 import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 import fbb.strength as S
 from app.config import get_settings
@@ -601,6 +603,61 @@ def test_the_league_creator_cant_be_demoted(client):
     r = client.patch(f"/api/leagues/{league_id}/members/{user_id}", json={"role": "member"}, headers=auth)
     assert r.status_code == 400
     assert client.patch(f"/api/leagues/{league_id}/members/{user_id}", json={"role": "owner"}, headers=auth).status_code == 200
+
+
+def _members(client, league_id: str, auth: dict) -> list[int | None]:
+    return [m["team_id"] for m in client.get(f"/api/leagues/{league_id}/members", headers=auth).json()]
+
+
+def test_two_people_cant_claim_the_same_team_at_the_same_moment(client):
+    people = [_user(f"Person {i}") for i in range(4)]
+    league_id, owner = _league(people[0][0]), people[0][1]
+    with SessionLocal() as db:
+        db.add_all(LeagueMember(league_id=league_id, user_id=u, role="member") for u, _ in people[1:])
+        db.commit()
+
+    def slowly(session):  # time for everyone to have looked before the first is saved
+        clock.sleep(0.05)
+
+    event.listen(SessionLocal, "before_commit", slowly)
+    try:
+        with ThreadPoolExecutor(len(people)) as pool:
+            answers = list(pool.map(lambda who: client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 2},
+                                                            headers=who[1]).status_code, people))
+    finally:
+        event.remove(SessionLocal, "before_commit", slowly)
+    assert sorted(answers) == [200, 409, 409, 409]
+    assert sorted(_members(client, league_id, owner), key=str) == [2, None, None, None]
+
+
+def test_a_team_that_isnt_in_the_league_cant_be_claimed(client):
+    owner_id, owner = _user("Owner")
+    member_id, member = _user("Member")
+    league_id = _league(owner_id)
+    code = client.post(f"/api/leagues/{league_id}/invites", json={}, headers=owner).json()["code"]
+    assert client.post(f"/api/invites/{code}/accept", json={"team_id": 99}, headers=member).status_code == 200  # in, with no team
+    assert client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 99}, headers=member).status_code == 404
+    assert client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 99}, headers=owner).status_code == 404
+    assert _members(client, league_id, owner) == [None, None]
+    assert client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 2}, headers=owner).status_code == 200
+    assert _members(client, league_id, owner) == [None, 2]
+
+
+def test_adjusting_a_player_somebody_else_just_adjusted_says_so(client):
+    user_id, auth = _user()
+    league_id = _league(user_id)
+
+    def first(session, *_):  # someone else's save lands after this one has looked and before it's written
+        with SessionLocal() as db:
+            db.add(PlayerOverrideRow(league_id=league_id, player_id="1", minutes_pct=0.05, note="theirs", created_by=user_id))
+            db.commit()
+
+    event.listen(SessionLocal, "before_flush", first, once=True)
+    url = f"/api/leagues/{league_id}/players/1/override"
+    r = client.put(url, json={"minutes_pct": 0.1, "note": "mine"}, headers=auth)
+    assert r.status_code == 409 and "same moment" in r.json()["detail"]
+    assert client.put(url, json={"minutes_pct": 0.1, "note": "mine"}, headers=auth).status_code == 200
+    assert client.get(f"/api/leagues/{league_id}/players/1", headers=auth).json()["override"]["note"] == "mine"
 
 
 def test_trade_suggestions_refuse_a_partner_outside_the_league(client):

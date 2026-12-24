@@ -14,11 +14,12 @@ from factories import make_line, make_snapshot
 from fbb.connectors.base import ConnectorError
 from fbb.connectors.espn import parse_settings, parse_teams
 from fbb.context import AnalysisContext
-from fbb.improve import add_drop_moves, lineup_plan, streaming_moves, week_opponent
+from fbb.improve import _swap, add_drop_moves, lineup_plan, streaming_moves, week_opponent
 from fbb.matchup_sim import MatchupSimulator
-from fbb.models import ScoringSettings
+from fbb.models import RosterEntry, ScoringSettings
 from fbb.projections import ProjectionEngine
-from fbb.rosters import FA_SKIP, ir_stash, next_matchup_day, pickup_pool, season_roster, season_windows
+from fbb.rosters import (FA_SKIP, SeasonRoster, ir_stash, next_matchup_day, pickup_pool, season_roster, season_window,
+                         season_windows)
 from fbb.strength import AllPlay, MatchupModel, league_strength, simulate_season
 from fbb.trades import TradeEvaluator, trades_closed
 
@@ -138,6 +139,135 @@ def test_the_last_matchup_has_no_pickups_after_it():
     assert next_matchup_day(ctx) is None
     r = season_roster(ctx, 1, ctx.team_roster(1))
     assert not r.leaves and not r.joins
+
+
+def test_a_team_over_its_limit_still_has_its_open_ir_slot():
+    snap = make_snapshot()
+    ctx = context(snap)
+    full = season_roster(ctx, 1, ctx.team_roster(1))
+    star = snap.players["1"].model_copy(update={"id": "new", "name": "New", "fantasy_team_id": 1})
+    snap.players["new"] = star
+    snap.team(1).roster.append(RosterEntry(player_id="new"))  # one too many
+    more = context(snap)
+    over = season_roster(more, 1, more.team_roster(1))
+    assert len(full.spare) == len(over.spare) == 1
+    assert season_window(more, 1, over).mean > season_window(ctx, 1, full).mean
+
+
+def test_with_no_games_left_no_injury_costs_a_team_anything():
+    snap = make_snapshot()
+    snap.players["1"].injury_status = "OUT"
+    ctx = context(snap)
+    hurt = lambda ctx: {i["name"] for t in league_strength(ctx) for i in t.explanation["injuries"]}  # noqa: E731
+    assert snap.players["1"].name in hurt(ctx)
+    snap.current_period = max(d for days in snap.settings.matchup_periods.values() for d in days) + 1
+    after = context(snap)
+    assert not after.days and not hurt(after)
+    assert not any("Injuries" in w["text"] for t in league_strength(after) for w in t.explanation["weaknesses"])
+
+
+def test_a_category_courtside_cant_project_is_nobodys_strength():
+    snap = make_snapshot()
+    snap.settings.scoring = ScoringSettings(kind="categories", categories=["PTS", "REB", "FLAGRANTS"])
+    for team in league_strength(context(snap)):
+        assert [c["category"] for c in team.explanation["category_win_prob"]] == ["PTS", "REB"]
+        assert "FLAGRANTS" not in team.explanation["summary"]
+
+
+def test_a_game_under_way_stays_with_the_team_it_started_for():
+    snap = make_snapshot()
+    day = snap.current_period = next(d for d in range(2, 30) if len(snap.schedule.games[d]) >= 4)
+    snap.fetched_at = datetime(2026, 11, 5, 1, tzinfo=timezone.utc)
+    snap.schedule.team_tips = {day: {t: snap.fetched_at - timedelta(hours=1) for t in snap.schedule.games[day]}}
+    ctx = context(snap)
+    own, theirs = ([p for p in ctx.team_roster(t) if ctx.started(p)] for t in (1, 2))
+    tonight = ctx.project_window(ctx.team_roster(1), [day], team_id=1)
+    gone = max(own, key=lambda p: tonight.points.get(p, 0.0))
+    moved = [p for p in ctx.team_roster(1) if p != gone] + [theirs[0]]
+    after = ctx.project_window(moved, [day, day + 1, day + 2], team_id=1)
+    assert ctx.project_window(moved, [day], team_id=1).points == pytest.approx(tonight.points)  # nothing moves tonight
+    assert after.starts.get(theirs[0], 0) > 0  # the new player starts from tomorrow
+    assert after.starts[gone] == pytest.approx(tonight.starts[gone])  # and the one who left plays no more after it
+
+
+def _tonight(hours: dict[str, float]) -> tuple[AnalysisContext, int]:
+    """A league on a night of games: each NBA team's tipped off ``hours`` ago (still to come, if negative; an hour ago
+    if it isn't named)."""
+    snap = make_snapshot()
+    day = snap.current_period = next(d for d in range(2, 30) if len(snap.schedule.games[d]) >= 4)
+    snap.fetched_at = datetime(2026, 11, 5, 1, tzinfo=timezone.utc)
+    snap.schedule.team_tips = {day: {t: snap.fetched_at - timedelta(hours=hours.get(t, 1)) for t in snap.schedule.games[day]}}
+    for entry, slot in zip(snap.team(1).roster, ["G", "F", "C", "UT", "UT", "BE", "BE", "BE"]):
+        entry.slot = slot
+    return context(snap), day
+
+
+def test_a_pickup_for_somebody_playing_tonight_starts_tomorrow():
+    # ESPN locks a player when his game starts, so nobody can have his spot until the next day.
+    ctx, day = _tonight({})
+    ctx, day = _tonight({t: -2 for t in ctx.s.schedule.games[day][::2]})  # half of tonight's games haven't started
+    roster = ctx.team_roster(1)
+    playing, idle = (next(p for p in roster if ctx.started(p) == s) for s in (True, False))
+    free = next(p.id for p in ctx.s.free_agents() if ctx.first_day(p.id) == day and ctx.p_play(p.id).get(day))  # on later tonight
+    swap = _swap(ctx, roster, free, playing)
+    assert set(swap.roster) == {*roster, free} and swap.leaves == {playing: day + 1} and swap.joins == {free: day + 1}
+    assert season_window(ctx, 1, swap, [day]).points == pytest.approx(ctx.project_window(roster, [day], team_id=1).points)
+    assert season_window(ctx, 1, swap, [day + 1, day + 2]).games.get(free, 0) > 0
+    assert _swap(ctx, roster, free, idle) == SeasonRoster([p for p in roster if p != idle] + [free])  # he can go tonight
+
+    on = [t for t in ctx.s.schedule.games[day] if ctx.today_state(t) == "live"]
+    for i, p in enumerate(roster):
+        ctx.s.players[p].pro_team = on[i % len(on)]  # the whole team is playing now
+    ctx.s.team(1).roster[4].slot = "BE"  # and there's a starting slot left for tonight's late games
+    ctx = context(ctx.s)
+    out = streaming_moves(ctx, 1, limit=30)
+    tomorrow_on = [d for d in ctx.matchup_days(ctx.s.current_matchup_period) if d > day]
+    assert out["moves"] and all(ctx.started(m["drop"]) for m in out["moves"])
+    assert all(m["games_this_week"] == pytest.approx(ctx.expected_games(m["add"], tomorrow_on)) for m in out["moves"])
+    assert out["plan"] is None or out["plan"]["steps"][0]["period"] > day
+
+
+@pytest.mark.parametrize("categories", [False, True])
+def test_a_team_over_its_limit_still_gets_tonights_games_from_everyone_in_them(categories):
+    ctx, day = _tonight({})
+    snap = ctx.s
+    if categories:
+        snap.settings.scoring = ScoringSettings(kind="categories", categories=NINE_CAT)
+    # One player too many: the worst in the league, who's in tonight's lineup and playing now.
+    worst = min((p.id for p in snap.free_agents()), key=ctx.ros_value)
+    snap.players[worst].pro_team, snap.players[worst].fantasy_team_id = snap.schedule.games[day][0], 1
+    snap.team(1).roster[4].slot = "BE"
+    snap.team(1).roster.append(RosterEntry(player_id=worst, slot="UT"))
+    snap.settings.matchup_periods[1] = [d for d in snap.settings.matchup_periods[1] if d <= day]  # the matchup ends tonight
+    ctx = context(snap)
+    own = ctx.team_roster(1)
+    assert ctx.returns(1, own).cuts == {worst: (day, None)}
+    q, level, _ = ctx.under_way(1)[worst]
+    left = q * ctx.today_left(worst)  # the part of a game he still has to play
+    assert left > 0.3
+    assert ctx.project_window(own, [day], team_id=1).starts[worst] == pytest.approx(left)
+
+    plan = lineup_plan(ctx, 1, n_days=2)
+    row = next(x for x in plan[0]["starters"] if x["player_id"] == worst)
+    assert row["projected"] == pytest.approx(ctx.proj[worst].fp_pg * q * level)
+    assert worst not in {x["player_id"] for k in ("starters", "bench", "no_game", "out", "played") for x in plan[1][k]}
+
+    team = MatchupSimulator(ctx, seed=3).simulate(1, 2, 1, n=6000)["teams"][0]
+    assert next(x["games"] for x in team["players"] if x["player_id"] == worst) == pytest.approx(left, rel=0.05)
+
+
+def test_a_team_with_no_bench_has_no_cover_even_while_its_star_is_playing():
+    snap = make_snapshot(roster=5)
+    snap.settings.roster_slots = {"G": 1, "F": 1, "C": 1, "UT": 2}
+    ctx = context(snap)
+    star = max(ctx.team_roster(1), key=ctx.ros_value)
+    snap.current_period = day = next(d for d in range(2, 30) if snap.players[star].pro_team in snap.schedule.games[d])
+    snap.fetched_at = datetime(2026, 11, 5, 1, tzinfo=timezone.utc)
+    snap.schedule.team_tips = {day: {t: snap.fetched_at - timedelta(hours=1) for t in snap.schedule.games[day]}}
+    ctx = context(snap)
+    assert star in ctx.under_way(1)
+    depth = next(t for t in league_strength(ctx) if t.team_id == 1).explanation["depth"]
+    assert depth["cover_player"] == snap.players[star].name and depth["cover"] == pytest.approx(0, abs=1e-9)
 
 
 # -- the same numbers everywhere ----------------------------------------------------------------------

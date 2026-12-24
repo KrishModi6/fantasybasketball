@@ -10,7 +10,7 @@ import numpy as np
 from .constants import IR_STATUSES
 from .context import AnalysisContext, WindowResult
 from .lineup import solve_day
-from .rosters import SeasonRoster, next_matchup_day, pickup_pool, season_roster, season_windows
+from .rosters import SeasonRoster, next_matchup_day, pickup_pool, season_roster, season_window, season_windows
 from .schedule import date_of
 from .strength import AllPlay, MatchupModel, normal_cdf
 from .valuation import player_values, replacement_fp
@@ -116,13 +116,18 @@ def _droppable(ctx: AnalysisContext, team_id: int, roster: list[str]) -> list[st
     return [p for p in roster if p not in on_ir and ctx.s.players[p].injury_status != "INJURY_RESERVE"]
 
 
-def _swap(ctx: AnalysisContext, roster: list[str], add: str, drop: str | None) -> tuple[list[str], dict[str, int] | None]:
-    """Roster and leaving days (for project_window) after adding ``add`` for ``drop``. A waiver claim drops
-    him only when it clears, so he plays until then."""
-    new = [p for p in roster if p != drop] + [add]
-    if drop is None or not ctx.s.players[add].on_waivers:
-        return new, None
-    return new + [drop], {drop: ctx.first_day(add)}
+def _swap_day(ctx: AnalysisContext, add: str, drop: str | None) -> int:
+    """The day ``add`` can take ``drop``'s place: when his waiver claim clears, and not today if either's game has
+    started (ESPN locks a player at tip-off until the next day)."""
+    return max(ctx.first_day(add), ctx.s.current_period + 1 if drop is not None and ctx.started(drop) else 0)
+
+
+def _swap(ctx: AnalysisContext, roster: list[str], add: str, drop: str | None) -> SeasonRoster:
+    """The roster after adding ``add`` for ``drop``, who plays until the day they change places."""
+    new, day = [p for p in roster if p != drop] + [add], _swap_day(ctx, add, drop)
+    if drop is None or day <= ctx.s.current_period:
+        return SeasonRoster(new)
+    return SeasonRoster(new + [drop], {drop: day}, {add: day})
 
 
 def _room(ctx: AnalysisContext, team_id: int, roster: list[str]) -> tuple[bool, str | None]:
@@ -174,14 +179,14 @@ def add_drop_moves(ctx: AnalysisContext, team_id: int, base: WindowResult, limit
     for fa in fas[:TOP_FREE_AGENTS]:
         best = None
         for drop in droppable:
-            new_roster, leaves = _swap(ctx, roster, fa, drop)
-            window = ctx.project_window(new_roster, team_id=team_id, leaves=leaves)
+            after = _swap(ctx, roster, fa, drop)
+            window = season_window(ctx, team_id, after)
             delta = output(window) - base_output
             if best is None or delta > best[0]:
-                best = (delta, drop, new_roster, leaves, _also(ctx, team_id, base, window))
+                best = (delta, drop, after, _also(ctx, team_id, base, window))
         if not best or best[0] <= 0:
             continue
-        delta, drop, new_roster, leaves, also = best
+        delta, drop, after, also = best
         fa_pr, dr_pr = ctx.proj[fa], ctx.proj[drop] if drop else None
         reasons = []
         if dr_pr is None:
@@ -197,14 +202,14 @@ def add_drop_moves(ctx: AnalysisContext, team_id: int, base: WindowResult, limit
         out.append({
             "add": fa, "add_name": fa_pr.name, "drop": drop, "drop_name": dr_pr.name if dr_pr else None,
             "to_ir": to_ir if drop is None else None, "to_ir_name": ctx.proj[to_ir].name if to_ir and drop is None else None,
-            "delta_ros": delta, "delta_per_week": delta / weeks, "new_roster": new_roster, "leaves": leaves,
+            "delta_ros": delta, "delta_per_week": delta / weeks, "after": after,
             "reasons": reasons, "also": also, "on_waivers": ctx.s.players[fa].on_waivers,
         })
     out.sort(key=lambda x: -x["delta_ros"])
     for row in out[:limit]:  # this week only for the ones shown
-        window = ctx.project_window(row["new_roster"], week_days, team_id=team_id, leaves=row["leaves"]) if week_days else None
-        row["delta_this_week"] = window.mean - base_week if window else 0.0
-    return [{k: v for k, v in row.items() if k not in ("new_roster", "leaves")} for row in out[:limit]]
+        after = row.pop("after")
+        row["delta_this_week"] = season_window(ctx, team_id, after, week_days).mean - base_week if week_days else 0.0
+    return out[:limit]
 
 
 def week_opponent(ctx: AnalysisContext, team_id: int, mp: int) -> int | None:
@@ -287,8 +292,8 @@ def streaming_moves(ctx: AnalysisContext, team_id: int, limit: int = 6, mp: int 
         if place in base.joins:
             joins = {p: d for p, d in base.joins.items() if p != place} | {fa: base.joins[place]}
             return SeasonRoster([p for p in base.roster if p not in (place, fa)] + [fa], base.leaves, joins)
-        new, leaves = _swap(ctx, [p for p in base.roster if p != fa], fa, place)
-        return SeasonRoster(new, {**base.leaves, **(leaves or {})}, {p: d for p, d in base.joins.items() if p != fa})
+        swap = _swap(ctx, [p for p in base.roster if p != fa], fa, place)
+        return SeasonRoster(swap.roster, base.leaves | swap.leaves, {p: d for p, d in base.joins.items() if p != fa} | swap.joins)
 
     def described(w: WindowResult) -> dict:
         return {"delta_this_week": w.mean - base_window.mean,
@@ -305,7 +310,7 @@ def streaming_moves(ctx: AnalysisContext, team_id: int, limit: int = 6, mp: int 
             options.append((described(w), takes[place], _also(ctx, team_id, base_window, w, until=days[-1])))
         gain, drop, also = max(options, key=lambda o: score(o[0]))
         if score(gain) > 0:
-            first = ctx.first_day(fa)
+            first = _swap_day(ctx, fa, drop)
             stash = to_ir if drop is None else None
             moves.append({"add": fa, "add_name": ctx.proj[fa].name, "drop": drop,
                           "drop_name": ctx.proj[drop].name if drop else None,
@@ -352,7 +357,7 @@ def _stream_plan(ctx: AnalysisContext, team_id: int, roster: list[str], spot: st
                 continue
             seen = {p for _, p in moves}  # a player dropped goes on waivers: no taking him back this week
             for f in fas:
-                if f == holder or f in seen or ctx.first_day(f) > d or not gain[f][d]:
+                if f == holder or f in seen or _swap_day(ctx, f, holder) > d or not gain[f][d]:
                     continue
                 key, new = (f, n + 1), (value - price, (*moves, (d, f)))
                 if key not in step or new[0] > step[key][0]:
@@ -386,10 +391,12 @@ def lineup_plan(ctx: AnalysisContext, team_id: int, n_days: int = 7) -> list[dic
     returns = ctx.returns(team_id, roster)
     # The chance each is still on the team, when an injured teammate's return could push him out.
     stays = {pid: ctx.stays(pid, returns) or {} for pid in roster}
-    roster = [pid for pid in roster if returns.cuts.get(pid, (0, ""))[1] is not None]  # less whoever's over the limit now
+    everyone, under_way = roster, ctx.under_way(team_id)
     for day in res.days:
         d = day["period"]
-        chance = {pid: ctx.p_play(pid).get(d, 0.0) * stays[pid].get(d, 1.0) for pid in roster}
+        playing = under_way if d == ctx.s.current_period else {}  # his team's tonight, over its limit or not
+        roster = [pid for pid in everyone if pid in playing or returns.cuts.get(pid, (0, ""))[1] is not None]  # less those over it
+        chance = {pid: ctx.p_play(pid).get(d, 0.0) * (1.0 if pid in playing else stays[pid].get(d, 1.0)) for pid in roster}
         level = {pid: ctx.form(pid).get(d, 1.0) * chance[pid] for pid in roster}
         projected = {pid: ctx.proj[pid].fp_pg * level[pid] for pid in roster}
         value = {pid: ctx.value_pg[pid] * level[pid] for pid in roster}  # what the lineup is set on

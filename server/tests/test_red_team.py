@@ -3,17 +3,18 @@ right answer has to look like. Plus a few with an answer known in advance."""
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from factories import make_snapshot
 from fbb.context import AnalysisContext
+from fbb.improve import team_report
 from fbb.matchup_sim import MatchupSimulator
 from fbb.models import GameLog, RosterEntry, ScoringSettings
 from fbb.projections import ProjectionEngine
-from fbb.rosters import pickup_pool
-from fbb.strength import MatchupModel, league_strength
+from fbb.rosters import pickup_pool, season_windows
+from fbb.strength import MatchupModel, league_strength, team_windows
 from fbb.trades import DROP_CHOICES, TradeEvaluator, apply_trade
 from fbb.uncertainty import GRADES
 
@@ -332,3 +333,77 @@ def test_a_full_team_drops_whoever_it_misses_least(categories, monkeypatch):
     assert DROP_CHOICES > 1 and all(len(s.auto_drops) == 1 for s in chosen)
     assert all(c.delta_ros >= p.delta_ros - 1e-9 for c, p in zip(chosen, plain))
     assert any(c.auto_drops != p.auto_drops for c, p in zip(chosen, plain))
+
+
+# -- while games are on -------------------------------------------------------------------------------
+
+def _evening(snap, day: int, hours: float) -> None:
+    """A night of games that all tipped off ``hours`` ago (still to come, if negative), with every lineup set."""
+    snap.current_period = day
+    snap.current_matchup_period = next(mp for mp, days in snap.settings.matchup_periods.items() if day in days)
+    snap.fetched_at = datetime(2026, 11, 5, 3, tzinfo=timezone.utc)
+    snap.schedule.team_tips = {day: {t: snap.fetched_at - timedelta(hours=hours) for t in snap.schedule.games[day]}}
+    for team in snap.teams:
+        for entry, slot in zip(team.roster, ["G", "F", "C", "UT", "UT", "BE", "BE", "BE"]):
+            entry.slot = slot
+
+
+@pytest.mark.parametrize("categories", [False, True])
+@pytest.mark.parametrize("mine, theirs", [("UT", "UT"), ("BE", "BE"), ("BE", "UT"), ("UT", "BE")])
+def test_a_trade_during_a_game_leaves_that_game_with_the_team_it_started_for(categories, mine, theirs):
+    # A player can't change teams halfway through a game. Credited to whoever has him after the trade, tonight made
+    # swapping two identical players worth 20 points to one team or both.
+    def tonight(snap, proj):
+        _evening(snap, 16, hours=0.5)
+        names.append(next(e.player_id for e in snap.team(1).roster
+                          if e.slot == mine and snap.players[e.player_id].pro_team in snap.schedule.games[16]))
+        names.append(next(e.player_id for e in snap.team(2).roster if e.slot == theirs))
+        alike(snap, proj, *names)
+
+    names: list[str] = []
+    ctx = league(tonight, categories, seed=5)
+    assert ctx.started(names[0]) and ctx.p_play(names[0])[16] > 0
+    # In categories a hair is left: tonight and the rest of the week are two players' now, whose luck is their own.
+    zero = pytest.approx(0, abs=0.002 if categories else 1e-6)
+    for s in TradeEvaluator(ctx).evaluate(1, 2, names[:1], names[1:])["sides"]:
+        assert s["delta_ros"] == zero and s["delta_near_per_week"] == zero and s["grade"] == "fair"
+        assert s["after_playoff_odds"] == pytest.approx(s["before_playoff_odds"], abs=0.02)
+
+
+def test_a_trade_changes_this_week_from_tomorrow_on_once_games_have_started():
+    def this_week(hours: float) -> list[float]:
+        ctx = league(lambda snap, proj: _evening(snap, 16, hours), seed=5)
+        plays = lambda team: [p for p in ctx.team_roster(team) if ctx.s.players[p].pro_team in ctx.s.schedule.games[16]]  # noqa: E731
+        give, get = min(plays(1), key=lambda p: ctx.proj[p].fp_pg), max(plays(2), key=lambda p: ctx.proj[p].fp_pg)
+        return [s["delta_this_week"] for s in TradeEvaluator(ctx).evaluate(1, 2, [give], [get])["sides"]]
+
+    before, during, over = this_week(-1), this_week(1), this_week(4)
+    assert during == pytest.approx(over, abs=1e-6)  # what's left of tonight is the same with the trade as without it
+    assert before != pytest.approx(over, abs=0.5)  # it does change a night that hasn't started
+
+
+@pytest.mark.parametrize("categories", [False, True])
+@pytest.mark.parametrize("day", [21, 17])  # the last night of a matchup, and one in the middle of it
+@pytest.mark.parametrize("past_his_minutes", [False, True])
+def test_the_last_minutes_of_a_night_are_like_any_other(categories, day, past_his_minutes):
+    # Games count as on for a while after there's nothing left of them to play. In a category league a team with
+    # nobody left to count on the last night broke every page.
+    snap = make_snapshot(seed=5)
+    if categories:
+        snap.settings.scoring = ScoringSettings(kind="categories", categories=NINE_CAT)
+    _evening(snap, day, hours=2 if past_his_minutes else 2 + 40 / 60)
+    if past_his_minutes:
+        for p in snap.players.values():
+            usual = p.history[-1]
+            if p.pro_team in snap.schedule.games[day]:
+                p.recent_games.append(GameLog(season=2027, period=day, team=p.pro_team, minutes=1.3 * usual.minutes / usual.gp,
+                                              stats={k: v / usual.gp for k, v in usual.stats.items()}))
+    ctx = AnalysisContext(snap, ProjectionEngine(snap, model=None).project_all())
+    windows, season = team_windows(ctx), season_windows(ctx)
+    if day == 21:
+        assert all(w.by_mp[3] == [0.0, 0.0] for w in windows.values())
+    assert sum(t.title_odds for t in league_strength(ctx, season)) == pytest.approx(1)
+    for team in (1, 2):
+        assert team_report(ctx, team, windows, season)["streaming"]["win_prob"] is not None
+    result = MatchupSimulator(ctx).simulate(1, 2, 3, n=300)
+    assert sum(t["win_prob"] for t in result["teams"]) + result["tie_prob"] == pytest.approx(1)
