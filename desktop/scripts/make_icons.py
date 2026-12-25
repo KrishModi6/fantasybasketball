@@ -1,7 +1,7 @@
 """Render the Courtside app icon (no image libraries needed: numpy + zlib).
 
-Writes desktop/build/icon.png (1024px), desktop/build/icon.ico (the Windows engine's icon) and
-web/public/icon-192.png / icon-512.png.
+Writes desktop/build/icon.png (1024px), desktop/build/icon.ico (the Windows engine's icon),
+desktop/build/appx/ (the Microsoft Store version's icons) and web/public/icon-192.png / icon-512.png.
 Usage: python desktop/scripts/make_icons.py
 """
 
@@ -63,9 +63,41 @@ def ico(sizes: tuple[int, ...]) -> bytes:
     return table + b"".join(images)
 
 
+def on_canvas(width: int, height: int, size: int) -> np.ndarray:
+    """The icon at `size`, centred on a see-through canvas."""
+    canvas = np.zeros((height, width, 4), dtype=np.uint8)
+    top, left = (height - size) // 2, (width - size) // 2
+    canvas[top : top + size, left : left + size] = render(size)
+    return canvas
+
+
+def store_icons() -> dict[str, bytes]:
+    """The Microsoft Store package's icons by file name: the tiles, and the sizes the taskbar and Start use.
+    Without its own, electron-builder packs Microsoft's sample icons. Tiles for sharper screens would only add
+    files: electron-builder indexes them in a way Windows reads from a bundle of packages, not from one."""
+    tiles = {  # width, height and the icon's share of the height
+        "StoreLogo": (50, 50, 1),
+        "Square44x44Logo": (44, 44, 1),
+        "SmallTile": (71, 71, 0.75),
+        "Square150x150Logo": (150, 150, 0.6),
+        "Wide310x150Logo": (310, 150, 0.6),
+        "LargeTile": (310, 310, 0.6),
+    }
+    files = {f"{name}.png": png(on_canvas(w, h, round(h * share))) for name, (w, h, share) in tiles.items()}
+    for size in (16, 24, 32, 48, 256):
+        icon = png(render(size))
+        # Unplated: on the taskbar and in Start, without a colored square behind it, in dark and light mode.
+        for form in ("", "_altform-unplated", "_altform-lightunplated"):
+            files[f"Square44x44Logo.targetsize-{size}{form}.png"] = icon
+    return files
+
+
 if __name__ == "__main__":
     (ROOT / "desktop" / "build" / "icon.png").write_bytes(png(render(1024, 2)))
     (ROOT / "desktop" / "build" / "icon.ico").write_bytes(ico((16, 24, 32, 48, 64, 128, 256)))
+    (ROOT / "desktop" / "build" / "appx").mkdir(exist_ok=True)
+    for name, image in store_icons().items():
+        (ROOT / "desktop" / "build" / "appx" / name).write_bytes(image)
     (ROOT / "web" / "public" / "icon-512.png").write_bytes(png(render(512)))
     (ROOT / "web" / "public" / "icon-192.png").write_bytes(png(render(192)))
     print("icons written")

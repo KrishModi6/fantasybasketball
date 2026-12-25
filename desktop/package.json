@@ -15,6 +15,7 @@
     "dev": "electron . --dev",
     "dist:win": "npm run build:web && npm run copy:web && npm run build:engine && electron-builder --win nsis --publish never",
     "dist:win:signed": "npm run dist:win -- --config scripts/sign-win.js",
+    "dist:store": "electron-builder --win appx --prepackaged release/win-unpacked --config scripts/store.js --publish never",
     "dist:mac": "npm run build:web && npm run copy:web && npm run build:engine && electron-builder --mac zip --publish never",
     "dist:dir": "npm run build:web && npm run copy:web && npm run build:engine && electron-builder --dir --publish never"
   },
@@ -46,6 +47,7 @@
       "main.js",
       "preload.js",
       "mac-update.js",
+      "store-data.js",
       "release-notes.md",
       "web-dist/**/*",
       "package.json",

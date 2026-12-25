@@ -1,0 +1,117 @@
+# Installs the Microsoft Store package on a build machine beside a copy from the installer, the way someone who
+# switches to the Store has it, and checks that:
+#   - it won't copy leagues while the other copy is open, and copies them once it's closed
+#   - the engine runs from the read-only app folder, and everything it writes stays in the Store app's own folder
+#   - it leaves updates to the Store
+#   - uninstalling removes its data, and never touches the other copy's
+#
+# Only for throwaway machines: it trusts a certificate made on the spot, because Windows installs signed packages
+# only (the Store signs the real one).
+param(
+  [Parameter(Mandatory)] [string] $Package,   # the .appx
+  [Parameter(Mandatory)] [string] $Installed  # the folder the installer put Courtside in
+)
+$ErrorActionPreference = "Stop"
+if (-not $env:CI) { throw "This trusts a test certificate and installs an app: run it on a build machine only." }
+
+function Assert($ok, $what) {
+  if (-not $ok) { throw "Failed: $what" }
+  "ok: $what"
+}
+function Wait-For($what, [scriptblock] $check, $seconds = 120) {
+  for ($i = 0; $i -lt $seconds; $i++) {
+    $found = & $check
+    if ($found) { return $found }
+    Start-Sleep 1
+  }
+  Get-Process | Where-Object { $_.Path -like "*Courtside*" } | Format-Table Id, MainWindowTitle, Path -Wrap | Out-Host
+  throw "Timed out waiting for $what"
+}
+# The address of the engine running from under `$folder`, once it answers.
+function Get-Engine($folder) {
+  $engines = Get-Process courtside-engine -ErrorAction Ignore | Where-Object { $_.Path -like "$folder\*" }
+  foreach ($c in Get-NetTCPConnection -State Listen -ErrorAction Ignore | Where-Object { $_.OwningProcess -in $engines.Id }) {
+    $url = "http://127.0.0.1:$($c.LocalPort)"
+    try { if ((Invoke-WebRequest "$url/api/health" -TimeoutSec 5).StatusCode -eq 200) { return $url } } catch { }
+  }
+}
+# Closes Courtside as its X button does, and waits until the engine is gone too.
+function Close-Courtside($folder) {
+  Wait-For "Courtside to close" {
+    $running = @(Get-Process Courtside, courtside-engine -ErrorAction Ignore | Where-Object { $_.Path -like "$folder\*" })
+    $running | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+    $running.Count -eq 0
+  } 60 | Out-Null
+}
+function Invoke-Sql($db, $sql) {
+  $out = python -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(c.execute(sys.argv[2]).fetchall()); c.commit(); c.close()" $db $sql
+  if ($LASTEXITCODE -ne 0) { throw "SQL failed on ${db}: $sql" }
+  $out
+}
+
+# Sign a copy, so the package that goes to the Store stays as it was built.
+$signed = "$env:RUNNER_TEMP\store-test.appx"
+Copy-Item $Package $signed
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead($signed)
+$reader = [IO.StreamReader]::new($zip.GetEntry("AppxManifest.xml").Open())
+$identity = ([xml]$reader.ReadToEnd()).Package.Identity
+$reader.Dispose(); $zip.Dispose()
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $identity.Publisher -CertStoreLocation Cert:\CurrentUser\My
+Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\store-test.cer" | Out-Null
+Import-Certificate -FilePath "$env:RUNNER_TEMP\store-test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+$signtool = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+  Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+& $signtool sign /fd SHA256 /sha1 $cert.Thumbprint $signed
+if ($LASTEXITCODE -ne 0) { throw "Couldn't sign the test copy" }
+
+"--- A downloaded copy, with something in its database"
+$old = "$env:APPDATA\Courtside"
+Start-Process "$Installed\Courtside.exe"
+Wait-For "the downloaded copy's engine" { Get-Engine $Installed }
+
+"--- The Store copy, opened while the downloaded one is still open"
+Add-AppxPackage $signed
+$app = Get-AppxPackage $identity.Name
+Assert ($app.Status -eq "Ok") "Windows installed $($app.PackageFullName)"
+$data = "$env:LOCALAPPDATA\Packages\$($app.PackageFamilyName)"
+$own = "$data\LocalState\Courtside"
+$open = { Start-Process "shell:AppsFolder\$($app.PackageFamilyName)!Courtside" }
+& $open
+$asks = Wait-For "the Store copy to ask for the other one to be closed" {
+  Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" -and $_.MainWindowTitle -eq "Close the other Courtside first" }
+}
+Assert (-not (Test-Path $own)) "it copied nothing while the other copy was open"
+$asks.CloseMainWindow() | Out-Null
+Wait-For "the Store copy to quit" { -not (Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" }) } | Out-Null
+
+"--- The Store copy, once the downloaded one is closed"
+Close-Courtside $Installed
+Invoke-Sql "$old\courtside.db" "CREATE TABLE store_test AS SELECT 'from the downloaded copy' AS note" | Out-Null
+$secret = Get-Content "$old\engine-secret" -Raw
+$before = (Get-FileHash "$old\courtside.db").Hash
+& $open
+Wait-For "the Store copy's engine" { Get-Engine $app.InstallLocation }
+Assert (Test-Path "$own\courtside.db") "its database is in its own folder"
+Assert ((Invoke-Sql "$own\courtside.db" "SELECT note FROM store_test") -match "from the downloaded copy") "the leagues came across"
+Assert ((Get-Content "$own\engine-secret" -Raw) -eq $secret) "so did the key to their saved sign-ins"
+Assert (Test-Path "$own\logs\engine.log") "its logs are where Help > Open engine log looks"
+Start-Sleep 25 # a downloaded copy would have looked for an update by now
+Assert (-not (Test-Path "$own\logs\updates.log")) "it leaves updates to the Store"
+Assert ((Get-FileHash "$old\courtside.db").Hash -eq $before) "the downloaded copy's database is unchanged"
+$redirected = @(Get-ChildItem "$data\LocalCache" -Recurse -File -ErrorAction Ignore)
+$redirected | ForEach-Object { "   redirected by Windows: $($_.FullName.Substring($data.Length))" }
+Assert (-not ($redirected | Where-Object { $_.Name -match "courtside\.db|engine-secret" })) "no second copy of its data in Windows' hidden folder"
+Close-Courtside $app.InstallLocation
+
+"--- Opened again: it keeps its own data rather than copying again"
+Invoke-Sql "$own\courtside.db" "UPDATE store_test SET note = 'changed in the Store copy'" | Out-Null
+& $open
+Wait-For "the Store copy's engine" { Get-Engine $app.InstallLocation }
+Assert ((Invoke-Sql "$own\courtside.db" "SELECT note FROM store_test") -match "changed in the Store copy") "it kept its own leagues"
+Close-Courtside $app.InstallLocation
+
+"--- Uninstalled"
+Remove-AppxPackage $app.PackageFullName
+Wait-For "Windows to delete the Store copy's data" { -not (Test-Path $own) } 60 | Out-Null
+Assert ((Get-FileHash "$old\courtside.db").Hash -eq $before) "the downloaded copy's leagues are still there"

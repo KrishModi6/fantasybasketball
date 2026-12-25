@@ -8,7 +8,7 @@
 // host. Without a bundled engine (development), the app talks to COURTSIDE_SERVER or localhost.
 //
 // Installed builds keep themselves up to date from the GitHub releases (see setupUpdates, and
-// mac-update.js for how a Mac installs them).
+// mac-update.js for how a Mac installs them). The Microsoft Store updates the copies it installs.
 //
 // The window has no system title bar: each page's top bar is the title bar (see createWindow).
 
@@ -20,6 +20,7 @@ const netSocket = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const macUpdate = require("./mac-update");
+const { storeDataDir, canImport, importData } = require("./store-data");
 
 const SCHEME = "app";
 const HOST = "fbb";
@@ -36,6 +37,9 @@ const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 // and installs them instead, so nobody has to clear a browser download's flag in Terminal.
 const UPDATER_INSTALLS = process.platform === "win32";
 const MAC_SELF_UPDATE = process.platform === "darwin";
+// Installed from the Microsoft Store, whose rules and read-only app folder leave updates to the Store.
+const STORE = Boolean(process.windowsStore);
+const STORE_UPDATES_URL = "ms-windows-store://downloadsandupdates";
 // Each page's top bar (--topbar in web/src/styles.css) stands in for the title bar. Windows and Linux draw
 // the minimize, maximize and close buttons over its right end in these colors, which follow the app's theme.
 const TOPBAR_HEIGHT = 40;
@@ -403,7 +407,7 @@ async function latestVersion() {
 // front after a while (timers stop while a laptop sleeps). Updates download in the background and
 // install on restart: Windows through electron-updater, a Mac through mac-update.js (see MAC_SELF_UPDATE).
 function setupUpdates() {
-  if (!app.isPackaged) return; // development runs have no release feed
+  if (!app.isPackaged || STORE) return; // development runs have no release feed; the Store has its own
   let autoUpdater;
   try {
     ({ autoUpdater } = require("electron-updater"));
@@ -535,6 +539,7 @@ function setupUpdates() {
 
 // "Check for updates" from the Help menu or the version label: answers in a dialog either way.
 function checkForUpdatesNow() {
+  if (STORE) return shell.openExternal(STORE_UPDATES_URL);
   if (updater) return updater.check(true);
   return dialog.showMessageBox({ type: "info", title: "Courtside",
     message: "Updates are checked in installed copies of Courtside.", detail: `Downloads: ${RELEASES_URL}` });
@@ -612,7 +617,7 @@ function buildMenu() {
       submenu: [
         { label: "What's new in Courtside", click: (_item, win) => showWhatsNew(win) },
         { label: "Check for updates…", click: checkForUpdatesNow },
-        { label: "Download page", click: () => shell.openExternal(RELEASES_URL) },
+        ...(STORE ? [] : [{ label: "Download page", click: () => shell.openExternal(RELEASES_URL) }]),
         { type: "separator" },
         { label: "Open engine log", click: () => engine && shell.showItemInFolder(engine.logFile) },
         { role: "about" },
@@ -651,8 +656,34 @@ async function boot() {
   }
 }
 
+/** Points the Store version at its own data folder (see store-data.js). False when Courtside can't open yet. */
+function useStoreData() {
+  const downloaded = app.getPath("userData");
+  const own = storeDataDir(process.execPath, process.env.LOCALAPPDATA);
+  if (!own) return true;
+  if (canImport(downloaded, own)) {
+    // The lock belongs to the data folder, so while it's the downloaded copy's, this asks whether that copy is open.
+    if (!app.requestSingleInstanceLock()) {
+      dialog.showErrorBox("Close the other Courtside first", "The copy of Courtside you downloaded is still open. "
+        + "Close it, then open this one again, so your leagues come across.");
+      return false;
+    }
+    app.releaseSingleInstanceLock();
+    try {
+      importData(downloaded, own);
+    } catch (err) {
+      dialog.showErrorBox("Courtside couldn't bring your leagues across", `${err.message}\n\n`
+        + "They're still safe in the copy you downloaded. Open Courtside again to retry.");
+      return false;
+    }
+  }
+  fs.mkdirSync(own, { recursive: true });
+  app.setPath("userData", own);
+  return true;
+}
+
 // One copy at a time: two engines would share one database.
-if (!app.requestSingleInstanceLock()) {
+if ((STORE && !useStoreData()) || !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
