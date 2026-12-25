@@ -325,7 +325,7 @@ Start Courtside from the Start menu or the desktop shortcut. To remove it, use *
 
 ## Install on a Mac (Apple Silicon: M1 or newer)
 
-The Mac app isn't signed with a paid Apple developer certificate, so macOS makes you approve it once. These steps are written for macOS Sequoia (15) and later; older versions work the same way.
+The Mac app isn't signed with a paid Apple developer certificate, so macOS makes you approve it once. Courtside needs macOS Sonoma (14) or newer. These steps are written for macOS Sequoia (15) and later.
 
 ### 1. Download and unzip
 

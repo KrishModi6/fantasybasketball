@@ -17,7 +17,7 @@ It reads your league's scoring, rosters, schedule and playoff bracket from ESPN,
 
 No account, no ESPN login and no fantasy team needed.
 
-1. **[Download the latest release](https://github.com/KrishModi6/fantasybasketball/releases/latest)** (about 180 MB): the `.exe` for Windows, or the `.zip` for a Mac with an M1 chip or newer.
+1. **[Download the latest release](https://github.com/KrishModi6/fantasybasketball/releases/latest)** (about 180 MB): the `.exe` for Windows, or the `.zip` for a Mac with an M1 chip or newer and macOS 14 or newer.
 2. Open it, choose **Demo league**, and press **Create demo league**.
 3. Open **Trades**, choose two teams, tick a player on each and press **Evaluate trade**.
 
@@ -39,7 +39,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m uvicorn app.main:app --port 8000
 ```
 
-**macOS or Linux** (on a Mac, use macOS 14 or newer and run `brew install libomp` first)
+**macOS or Linux** (on a Mac, use an M1 chip or newer with macOS 14 or newer, and run `brew install libomp` first)
 ```bash
 git clone https://github.com/KrishModi6/fantasybasketball.git
 cd fantasybasketball/web

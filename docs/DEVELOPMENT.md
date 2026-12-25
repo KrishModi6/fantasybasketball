@@ -13,7 +13,7 @@ How Courtside is built, packaged, released and deployed. To set up a copy you ca
 
 ## Running it while you work
 
-You need Python 3.11 or 3.12 and Node 22.12 or newer. Python 3.13 doesn't work yet, because the pinned `numpy` has no build for it. LightGBM also needs an OpenMP library: `brew install libomp` on a Mac, `libgomp1` on a bare Linux install. On an Apple silicon Mac the pinned packages need macOS 14 or newer.
+You need Python 3.11 or 3.12 and Node 22.12 or newer. Python 3.13 doesn't work yet, because the pinned `numpy` has no build for it. LightGBM also needs an OpenMP library: `brew install libomp` on a Mac, `libgomp1` on a bare Linux install. On a Mac the pinned packages need an M1 chip or newer and macOS 14 or newer.
 
 ```bash
 cd server
