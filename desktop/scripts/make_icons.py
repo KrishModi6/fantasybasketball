@@ -1,7 +1,8 @@
 """Render the Courtside app icon (no image libraries needed: numpy + zlib).
 
 Writes desktop/build/icon.png (1024px), desktop/build/icon.ico (the Windows engine's icon),
-desktop/build/appx/ (the Microsoft Store version's icons) and web/public/icon-192.png / icon-512.png.
+desktop/build/appx/ (the Microsoft Store version's icons), docs/images/store/icon-300.png (its Store
+page's) and web/public/icon-192.png / icon-512.png.
 Usage: python desktop/scripts/make_icons.py
 """
 
@@ -98,6 +99,7 @@ if __name__ == "__main__":
     (ROOT / "desktop" / "build" / "appx").mkdir(exist_ok=True)
     for name, image in store_icons().items():
         (ROOT / "desktop" / "build" / "appx" / name).write_bytes(image)
+    (ROOT / "docs" / "images" / "store" / "icon-300.png").write_bytes(png(render(300)))
     (ROOT / "web" / "public" / "icon-512.png").write_bytes(png(render(512)))
     (ROOT / "web" / "public" / "icon-192.png").write_bytes(png(render(192)))
     print("icons written")

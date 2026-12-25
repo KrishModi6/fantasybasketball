@@ -147,4 +147,4 @@ Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING
 
 The code is under the [MIT License](LICENSE). The player statistics in the repository came from ESPN and NBA.com, and the license doesn't cover them. The game predictor is trained on [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data) data (CC BY 4.0).
 
-Courtside is an independent project. It isn't affiliated with or endorsed by ESPN or the NBA.
+Courtside is an independent project. It isn't affiliated with or endorsed by ESPN or the NBA. The [privacy policy](docs/PRIVACY.md) says what the app stores and sends.

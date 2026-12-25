@@ -188,6 +188,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./desktop/scripts/test-store.ps1 -Package (Get-Item desktop\release\Courtside-Store-*.appx) -Installed "$env:RUNNER_TEMP\Courtside"
+      # What the Store runs on a submission. Its optional tests don't count: one notes that Python can start programs.
+      - name: Check the package with Microsoft's certification kit
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $report = "$env:RUNNER_TEMP\certification.xml"
+          & "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe" test -appxpackagepath (Get-Item desktop\release\Courtside-Store-*.appx).FullName -reportoutputpath $report
+          $tests = @(([xml](Get-Content $report)).REPORT.REQUIREMENTS.REQUIREMENT.TEST)
+          $tests | ForEach-Object { "$($_.RESULT.InnerText)$(if ($_.OPTIONAL -eq "TRUE") { " (optional)" }) $($_.NAME)" }
+          $failed = @($tests | Where-Object { $_.RESULT.InnerText -eq "FAIL" -and $_.OPTIONAL -ne "TRUE" })
+          if (-not $tests -or $failed) { throw "The Store would refuse this package: $($failed.NAME -join ', ')" }
       # Without its timestamp a signature stops counting when the certificate runs out, for Microsoft's in three days.
       - name: Check the Windows app's signatures
         if: runner.os == 'Windows' && env.SIGN_WITH
