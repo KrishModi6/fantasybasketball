@@ -108,6 +108,26 @@ After that every release is signed, and installed apps update to it as usual. Cl
 
 To try all this without an account, run the workflow with `-f rehearse_signing=true`. It signs with a throwaway certificate that only the build machine trusts, and never publishes.
 
+### The Microsoft Store
+
+People who install from the Store never see "Windows protected your PC", because Microsoft signs those copies itself. The release workflow packs the Windows app for the Store too (`npm run dist:store`, after `dist:win`), and the run keeps the package as the artifact **Microsoft-Store**. It isn't part of the GitHub release, since Windows won't install it until the Store has signed it.
+
+How a Store copy differs (`process.windowsStore` in `desktop/main.js`):
+
+- **Data:** it lives in `%LOCALAPPDATA%\Packages\<package>\LocalState\Courtside`, which Windows deletes on uninstall. The first launch copies the leagues from `%APPDATA%\Courtside` if a downloaded copy left some there. After that the two are separate. `desktop/store-data.js` explains why.
+- **Updates:** the Store installs them. The app never checks GitHub, and **Check for updates…** opens the Store.
+
+`desktop/scripts/test-store.ps1` checks all that on each build, with a throwaway certificate, because Windows only installs signed packages.
+
+**The first submission** has to be made by hand in [Partner Center](https://partner.microsoft.com/dashboard):
+
+1. [Open an individual developer account](https://learn.microsoft.com/en-us/windows/apps/publish/partner-center/open-a-developer-account). It's free, and needs a government ID and a selfie.
+2. Reserve the app's name. A name that isn't used within three months is released.
+3. Copy the three values under **Product identity** into `IDENTITY` in `desktop/scripts/store.js`. They aren't secret. Until then builds carry a practice identity, which the Store refuses.
+4. Run the release workflow, download **Microsoft-Store**, and upload its `.appx`. [STORE_LISTING.md](STORE_LISTING.md) has the text for every page of the form.
+
+**Each release after that** needs the new `.appx` uploaded as an update. Certification can take three business days, so Store copies run behind the GitHub ones: don't change the AI Worker's client token before the Store has the release that carries the new one.
+
 ### Releases
 
 - **Cutting one:** bump the version in `desktop/package.json`, then push a matching tag like `v0.2.0`. `.github/workflows/release.yml` builds both, self-tests a real Windows install, and publishes a GitHub release with [these notes](../desktop/release-notes.md) and the update feed (`latest.yml`, `latest-mac.yml`, `.blockmap` files). It refuses a tag that doesn't match `desktop/package.json`.

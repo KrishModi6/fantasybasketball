@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Activity, ArrowRight, ArrowUp, ArrowUpRight, AudioLines, ClipboardCheck, Copy, Crosshair, History, LayoutGrid, LoaderCircle, MessageCircle, Plus, RotateCcw, Settings2, ShieldCheck, Trash2, Trophy } from "lucide-react";
+import { Activity, ArrowRight, ArrowUp, ArrowUpRight, AudioLines, ClipboardCheck, Copy, Crosshair, Flag, History, LayoutGrid, LoaderCircle, MessageCircle, Plus, RotateCcw, Settings2, ShieldCheck, Trash2, Trophy } from "lucide-react";
 import { useLeagueCtx } from "../components/Layout";
 import { Markdown } from "../components/Markdown";
 import { Dialog, ErrorBox, Notice, Tag } from "../components/ui";
@@ -26,6 +26,10 @@ const PRESETS = [
   { key: "recap", title: "Power rankings blurbs", desc: "A line of friendly trash talk for every team, built on the rankings.", icon: MessageCircle },
   { key: "rankings_recap", title: "Rankings recap", desc: "A quick read on every team's record and playoff outlook.", icon: AudioLines },
 ];
+
+// Public pages on GitHub, which open in the browser. Nothing from the answer goes in the link.
+const REPORT_URL = "https://github.com/KrishModi6/fantasybasketball/issues/new?template=ai_answer.yml";
+const PRIVACY_URL = "https://github.com/KrishModi6/fantasybasketball/blob/main/docs/PRIVACY.md";
 
 const TRADE_ACTION = {
   send: "Consider sending",
@@ -375,10 +379,17 @@ function AssistantConversation({ scope }: { scope: string }) {
                   <div className="assistant-answer-head">
                     <span className="assistant-answer-icon"><AudioLines size={17} aria-hidden="true" /></span>
                     <strong>Courtside</strong>
+                    <Tag>AI</Tag>
                     {t.answer && (
-                      <button className="btn ghost icon assistant-copy" aria-label="Copy answer" title="Copy answer" onClick={() => void copyAnswer(t)}>
-                        <Copy aria-hidden="true" />
-                      </button>
+                      <span className="assistant-answer-actions">
+                        <button className="btn ghost icon" aria-label="Copy answer" title="Copy answer" onClick={() => void copyAnswer(t)}>
+                          <Copy aria-hidden="true" />
+                        </button>
+                        <a className="btn ghost icon" href={REPORT_URL} target="_blank" rel="noreferrer"
+                          aria-label="Report answer" title="Report a wrong or inappropriate answer">
+                          <Flag aria-hidden="true" />
+                        </a>
+                      </span>
                     )}
                   </div>
                   {t.tradeAdvice && (
@@ -458,6 +469,9 @@ function AssistantConversation({ scope }: { scope: string }) {
             <span>{connection}</span>
             {quota && status.data?.mode === "proxy" && <span className="assistant-quota">{quota.device_used} of {quota.device_limit} calls used today</span>}
           </div>
+          <p className="assistant-ai-note">
+            Answers are written by AI and can be wrong. Your question and league details go to OpenAI. <a href={PRIVACY_URL} target="_blank" rel="noreferrer">Privacy</a>
+          </p>
         </div>
       </div>
       {empty && enabled && availablePresets.length > 0 && (

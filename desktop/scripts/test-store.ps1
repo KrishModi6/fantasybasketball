@@ -49,6 +49,14 @@ function Invoke-Sql($db, $sql) {
   $out
 }
 
+# What a window says, title and all.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Get-WindowText($process) {
+  $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+  $parts = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+  (@($window) + @($parts) | ForEach-Object { $_.Current.Name }) -join " | "
+}
+
 # Sign a copy, so the package that goes to the Store stays as it was built.
 $signed = "$env:RUNNER_TEMP\store-test.appx"
 Copy-Item $Package $signed
@@ -78,9 +86,13 @@ $data = "$env:LOCALAPPDATA\Packages\$($app.PackageFamilyName)"
 $own = "$data\LocalState\Courtside"
 $open = { Start-Process "shell:AppsFolder\$($app.PackageFamilyName)!Courtside" }
 & $open
-$asks = Wait-For "the Store copy to ask for the other one to be closed" {
-  Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" -and $_.MainWindowTitle -eq "Close the other Courtside first" }
+$asks = Wait-For "the Store copy to show something" {
+  Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" -and $_.MainWindowHandle -ne 0 }
 }
+Start-Sleep 1
+$says = Get-WindowText $asks
+"   it says: $says"
+Assert ($says -match "Close the other Courtside first") "it asks for the other copy to be closed"
 Assert (-not (Test-Path $own)) "it copied nothing while the other copy was open"
 $asks.CloseMainWindow() | Out-Null
 Wait-For "the Store copy to quit" { -not (Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" }) } | Out-Null

@@ -37,18 +37,3 @@ jobs:
       - name: Test the Store package
         shell: pwsh
         run: ./desktop/scripts/test-store.ps1 -Package (Get-Item desktop\release\Courtside-Store-*.appx) -Installed "$env:RUNNER_TEMP\rel741"
-      - name: Certification kit
-        if: always()
-        shell: pwsh
-        run: |
-          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
-          Test-Path $kit
-          & $kit reset
-          & $kit test -appxpackagepath (Get-Item desktop\release\Courtside-Store-*.appx).FullName -reportoutputpath "$env:RUNNER_TEMP\wack.xml"
-          "exit $LASTEXITCODE"
-          if (Test-Path "$env:RUNNER_TEMP\wack.xml") { ([xml](Get-Content "$env:RUNNER_TEMP\wack.xml")).REPORT.REQUIREMENTS.REQUIREMENT.TEST | ForEach-Object { "$($_.RESULT.InnerText) | $($_.OPTIONAL) | $($_.NAME) | $(($_.MESSAGES.MESSAGE.TEXT | Select-Object -First 4) -join ' ; ')" } }
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: trial
-          path: ${{ runner.temp }}/wack.xml

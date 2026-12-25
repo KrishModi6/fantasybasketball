@@ -14,6 +14,9 @@ name: Build desktop app
 # The AI assistant is enabled when the COURTSIDE_AI_URL and COURTSIDE_AI_TOKEN repository secrets
 # are set (the Cloudflare Worker in cloudflare/ai-proxy and its CLIENT_TOKEN). See docs/AI.md.
 #
+# It also makes the Microsoft Store's package of the Windows app, as the run artifact Microsoft-Store, which isn't
+# part of the GitHub release: see "The Microsoft Store" in docs/DEVELOPMENT.md.
+#
 # The Windows app is signed when the six signing secrets are set. See "Signing the Windows app" in
 # docs/DEVELOPMENT.md.
 on:
@@ -177,6 +180,14 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "The installer failed with exit code $($p.ExitCode)" }
           $p = Start-Process -FilePath "$dir\resources\engine\courtside-engine.exe" -ArgumentList "--self-test" -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { throw "The installed engine failed its self-test with exit code $($p.ExitCode)" }
+      # The same app, packed for the Microsoft Store, then installed beside the copy above.
+      - name: Build the Microsoft Store package
+        if: runner.os == 'Windows'
+        run: npm --prefix desktop run dist:store
+      - name: Self-test the Microsoft Store package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./desktop/scripts/test-store.ps1 -Package (Get-Item desktop\release\Courtside-Store-*.appx) -Installed "$env:RUNNER_TEMP\Courtside"
       # Without its timestamp a signature stops counting when the certificate runs out, for Microsoft's in three days.
       - name: Check the Windows app's signatures
         if: runner.os == 'Windows' && env.SIGN_WITH
@@ -226,6 +237,12 @@ jobs:
             desktop/release/Courtside-*-mac-*.zip
             desktop/release/Courtside-*-mac-*.zip.blockmap
             desktop/release/latest-mac.yml
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: Microsoft-Store
+          if-no-files-found: error
+          path: desktop/release/Courtside-Store-*.appx
       - name: Check the update feed files
         shell: bash
         run: |
@@ -242,6 +259,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: Courtside-* # not the Microsoft Store's package
           merge-multiple: true
       - name: Publish the release
         env:

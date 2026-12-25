@@ -55,6 +55,15 @@ it("keeps each linked trade search's exact settings when a second link opens in 
   expect(request.mock.calls.map(([, args]) => args.body.previous_response_id)).toEqual([null, null]);
 });
 
+it("says answers are AI's, and lets people report one without sending it anywhere", async () => {
+  request.mockResolvedValueOnce(answer("Start Player A over Player B"));
+  show();
+  await screen.findByText("Start Player A over Player B");
+  expect(screen.getByText(/written by AI and can be wrong/)).toHaveTextContent("go to OpenAI");
+  const report = screen.getByRole("link", { name: "Report answer" });
+  expect(report).toHaveAttribute("href", expect.stringMatching(/\/issues\/new\?template=ai_answer\.yml$/));
+});
+
 it("can retry an expired follow-up as a fresh question", async () => {
   request.mockResolvedValueOnce(answer("Target result"))
     .mockRejectedValueOnce(new ApiError(409, "That conversation expired."))

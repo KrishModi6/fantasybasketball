@@ -1,0 +1,31 @@
+name: Report an AI answer
+description: The assistant said something wrong, offensive or unsafe
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Anyone can read this page.** Leave out people's names, ESPN cookies, invite codes, admin codes and API keys."
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What was wrong with it?
+      options:
+        - Offensive or inappropriate
+        - Unsafe or harmful
+        - Wrong or made up
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: answer
+    attributes:
+      label: What did you ask, and what did it say?
+      description: Paste the part that matters. The copy button next to the answer copies all of it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Courtside version
+      description: It's in the top bar of the app.
+      placeholder: v7.4.1

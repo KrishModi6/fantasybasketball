@@ -28,6 +28,7 @@ const WEB_ROOT = path.join(__dirname, "web-dist");
 const ENGINE_NAME = process.platform === "win32" ? "courtside-engine.exe" : "courtside-engine";
 const ENGINE_START_TIMEOUT_MS = 90_000;
 const RELEASES_URL = "https://github.com/KrishModi6/fantasybasketball/releases/latest";
+const PRIVACY_URL = "https://github.com/KrishModi6/fantasybasketball/blob/main/docs/PRIVACY.md";
 // The newest release's version file, the one electron-updater reads (see latestVersion).
 const FEED_URL = `${RELEASES_URL}/download/${process.platform === "darwin" ? "latest-mac.yml" : "latest.yml"}`;
 // A check is two small requests to GitHub, so new versions show up within minutes of being published.
@@ -619,6 +620,7 @@ function buildMenu() {
         { label: "Check for updates…", click: checkForUpdatesNow },
         ...(STORE ? [] : [{ label: "Download page", click: () => shell.openExternal(RELEASES_URL) }]),
         { type: "separator" },
+        { label: "Privacy policy", click: () => shell.openExternal(PRIVACY_URL) },
         { label: "Open engine log", click: () => engine && shell.showItemInFolder(engine.logFile) },
         { role: "about" },
       ],
