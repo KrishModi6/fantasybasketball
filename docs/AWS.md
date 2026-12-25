@@ -211,7 +211,7 @@ The Worker's D1 counters show no calls so far today, so the figures below use an
 results. That comes to about 20,000 input and 1,200 output tokens per question. Prompt caching would
 cut the input cost, but these figures leave it out to stay conservative.
 
-| Model and route | $/M input | $/M output | Per question | 720 questions/month* | Worst day at 6,000 calls (the Worker's cap then; 1,500 since 7.4.2) |
+| Model and route | $/M input | $/M output | Per question | 720 questions/month* | Worst day at the Worker's 6,000-call cap |
 |---|---|---|---|---|---|
 | GPT-6 Luna, OpenAI direct (**today**) | 0.10 | 0.50 | $0.0026 | $1.90 | ~$5 |
 | GPT-6 Luna on Bedrock (`us.` profile) | 0.11 | 0.55 | $0.0029 | $2.10 | ~$6 |
@@ -359,14 +359,27 @@ Since 2026-11-01 the PC no longer needs AWS rights for this. The `run-daily-sims
 `courtside-publisher` upload inputs, list results and invoke `courtside-sims` was deleted, so a leaked
 key in 1b can again only replace `live_<season>.json.gz`.
 
-**After a release.** Both functions run the code from the package they were deployed with, so rebuild
-and redeploy both after a release that changes `fbb/` or these scripts, `courtside-sims` first (older sims
-code can't always read the inputs a newer `courtside-daily-prep` writes: 7.2.2's can't read 7.4's). When the
-release changes what the sims play or how they're scored, set `ENGINE` in `daily_sims.py` to its version: it's part
-of the pool's name, so the week's report doesn't mix two versions. Build from `main`'s tree,
-upload over `sims/code/sims_lambda.zip` and `sims/code/daily_prep.zip`, then
-`aws lambda update-function-code --function-name <name> --s3-bucket <bucket> --s3-key <key>
---s3-object-version <the upload's version>`.
+**After a release.** Both functions run the code from the package they were deployed with, so every release has
+to redeploy them. `.github/workflows/update-sims.yml` does that when a release's tag is pushed, by running
+`server/scripts/deploy_lambdas.py`:
+1. `courtside-sims` first (older sims code can't always read the inputs a newer `courtside-daily-prep` writes:
+   7.2.2's can't read 7.4's), then two leagues on it.
+2. `courtside-daily-prep`, then its self-test (`{"action": "selftest"}`): it rebuilds this season's projections from
+   ESPN and saves nothing.
+3. A daily check with 64 more leagues (about 6 cents), which scores the whole pool on the new code.
+
+If 1 or 2 fails, both functions get their old code back and the workflow fails, so GitHub emails whoever pushed the
+tag. To run it by hand: "Run workflow" on `main` in the Actions tab, or `python -m scripts.deploy_lambdas --profile
+courtside-sims-operator` from a checkout of `main` (that key can't fetch the functions' code yet: it needs
+`lambda:GetFunction`). A run that is cancelled halfway doesn't undo anything; run it again.
+
+The workflow holds no AWS key. GitHub vouches for the repository (OIDC), and AWS gives the job a pass for two hours
+as the role `courtside-github-sims`. Only jobs on this repository's `v*` tags and its `main` branch can get one;
+pull requests and forks can't. The role's ARN is the repository secret `AWS_SIMS_ROLE`, only to keep the project's
+number out of the public logs. To cut it off, delete the role.
+
+One thing stays manual: when a release changes what the sims play or how they're scored, set `ENGINE` in
+`daily_sims.py` to its version. It's part of the pool's name, so the week's report doesn't mix two versions.
 
 **What exists in AWS** (tagged `project=courtside`, `us-east-2`)
 
@@ -380,6 +393,8 @@ upload over `sims/code/sims_lambda.zip` and `sims/code/daily_prep.zip`, then
 | CloudWatch log group | `/aws/lambda/courtside-daily-prep` (14-day retention) |
 | EventBridge Scheduler | schedule group `courtside`, schedule `courtside-daily-sims`: `cron(30 7,18 * * ? *)` (7:30 AM and 6:30 PM) in America/New_York, input `{}`, 3 retries within an hour |
 | IAM role | `courtside-daily-scheduler`: Scheduler may assume it for the `courtside` schedule group only; inline policy `invoke-daily-prep` invokes `courtside-daily-prep` and nothing else |
+| IAM identity provider | `token.actions.githubusercontent.com` (audience `sts.amazonaws.com`): lets AWS check GitHub's word |
+| IAM role | `courtside-github-sims`: GitHub jobs on this repository's `main` and `v*` tags may assume it, for up to 2 hours; inline policy `update-sims` reads and writes the two packages in `sims/code/`, lists `sims/inputs/`, and reads, updates and invokes the two functions |
 | S3 objects | `sims/` in the bucket above: inputs, code, cache, results, merged, daily (about 230 MB on 2026-11-01). 127 MB of it is study run `r1` (`results/r1/` and `merged/r1.json.gz`), kept so the study can be re-scored without rerunning it. `code/` holds both packages (69 MB, plus 120 MB of old versions until the lifecycle rule drops them), `cache/` 23 MB plus this season's logs. A daily run adds about 35 KB per finished week: under 1 MB a day, about 60 MB a season |
 
 **Cost.** Lambda bills $0.0000133334 per GB-second on arm64. A study league (both setting groups,
