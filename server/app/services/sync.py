@@ -44,6 +44,7 @@ DATA_VERSION = 4
 # try waited for the regular schedule: up to an hour after a failed refresh from the app (or one cut off when
 # Courtside closed), and every 10 minutes for good after a failed scheduled one, expired cookies included.
 RETRY_FIRST = timedelta(minutes=5)
+JUST_SYNCED = timedelta(minutes=1)  # a scheduled refresh skips a league refreshed this recently
 INTERRUPTED = "The last refresh was cut off before it finished."
 _failures: dict[str, tuple[int, datetime]] = {}  # league id -> (failed refreshes in a row, next automatic try)
 # While a day's games are on, the engine refreshes this often itself, as the page does (LIVE_STALE_MS in
@@ -118,8 +119,22 @@ def run_sync(league_id: str, reason: str = "manual") -> None:
         league = db.get(League, league_id)
         if league is None:
             return
-        league.last_sync_status = "running"
-        db.commit()
+        if reason == "scheduled":
+            # During games every league falls due at once, just as the open page asks for its own, and those
+            # past the second wait their turn. One that a page refreshed meanwhile must not be fetched twice.
+            done = league.last_synced_at
+            if done is not None and done.tzinfo is None:
+                done = done.replace(tzinfo=timezone.utc)
+            if league.last_sync_status == "ok" and done and datetime.now(timezone.utc) - done < JUST_SYNCED:
+                return
+            claimed = db.execute(update(League).where(League.id == league_id, League.last_sync_status != "running")
+                                 .values(last_sync_status="running")).rowcount
+            db.commit()
+            if not claimed:
+                return
+        else:  # the sync route has already marked it running
+            league.last_sync_status = "running"
+            db.commit()
         hub.publish(league_id, {"type": "sync_started", "reason": reason})
         try:
             snap = build_connector(league).fetch_snapshot()
@@ -292,9 +307,10 @@ def _record_projection_history(db, league_id: str, snap: LeagueSnapshot) -> None
 
 
 def _game_times(db, league_id: str) -> list[tuple[datetime, datetime]]:
-    """The first and last tip-off of every day in the league's latest snapshot. Every day, not just the one the
-    snapshot is on: a league refreshed once a day is still on yesterday when tonight's games start. Read once
-    and kept until a newer snapshot arrives, because the scheduler asks every minute."""
+    """The first and last tip-off of every day of the league's season in its latest snapshot. Every day, not
+    just the one the snapshot is on: a league refreshed once a day is still on yesterday when tonight's games
+    start. Not the NBA's days after the league's last matchup (ESPN's season ends a week before the NBA's).
+    Read once and kept until a newer snapshot arrives, because the scheduler asks every minute."""
     sid = db.scalar(select(Snapshot.id).where(Snapshot.league_id == league_id)
                     .order_by(Snapshot.created_at.desc(), Snapshot.id.desc()).limit(1))
     if sid is None:
@@ -303,8 +319,10 @@ def _game_times(db, league_id: str) -> list[tuple[datetime, datetime]]:
     if hit is not None and hit[0] == sid:
         return hit[1]
     try:
-        tips = unpack_snapshot(db.get(Snapshot, sid).data).schedule.tipoffs.values()
-        days = [tuple(t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in day) for day in tips]
+        snap = unpack_snapshot(db.get(Snapshot, sid).data)
+        end = max((d for week in snap.settings.matchup_periods.values() for d in week), default=None)
+        days = [tuple(t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in tips)
+                for period, tips in snap.schedule.tipoffs.items() if end is None or period <= end]
     except Exception:  # noqa: BLE001 - one unreadable snapshot must not stop every league's refreshes
         log.exception("couldn't read the tip-off times of %s", league_id)
         days = []  # the league's usual interval still applies
@@ -314,8 +332,8 @@ def _game_times(db, league_id: str) -> list[tuple[datetime, datetime]]:
 
 def _games_due(db, league: League, now: datetime, last: datetime) -> bool:
     """Due because of a day's games: every LIVE_INTERVAL while they're on, and once in the BEFORE_TIP
-    minutes before the first tip-off. Demo and imported leagues have no live scores to fetch."""
-    if league.source in ("demo", "file"):
+    minutes before the first tip-off. Only ESPN leagues have live scores to fetch."""
+    if league.source != "espn":
         return False
     for first, latest in _game_times(db, league.id):
         if first <= now <= latest + GAME_LENGTH:

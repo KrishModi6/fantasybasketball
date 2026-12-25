@@ -1,41 +1,83 @@
-#!/bin/sh
-# Stops a commit that would publish something private: login caches, key files, API keys, email addresses.
+#!/usr/bin/env perl
+# Stops a commit that would publish something private: login caches, key files, API keys, email addresses,
+# the owner's cloud account IDs and ESPN login cookies.
 #
 # The repository is public. On 22 October 2026 an automatic commit took in Wrangler's login cache, with the
 # owner's email and Cloudflare account ID, because nothing looked at what was being committed. This does.
 #
 # Turn it on for this clone and all its worktrees:  sh .githooks/install.sh
 # If it stops something that is fine to publish:    git commit --no-verify
-LC_ALL=C
-export LC_ALL
-bad=""
-nl='
-'
-add() { bad="$bad  $1$nl"; }
+#
+# Perl because it comes with Git for Windows and macOS, and reads the whole commit in one pass.
+use strict;
+use warnings;
 
-# Files that hold logins or keys, whatever is in them.
-files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)
-hits=$(printf '%s\n' "$files" | grep -iE '(^|/)(\.wrangler|\.aws|\.ssh|\.courtside-publisher)/|(^|/)\.env(\.[^/]*)?$|(^|/)(\.npmrc|\.pypirc|\.netrc|\.dev\.vars|id_rsa|id_ed25519|credentials|ai-config\.json|wrangler-account\.json)$|\.(pem|p12|pfx|key)$' |
-  grep -viE '\.env\.(example|sample|template)$')
-[ -n "$hits" ] && add "Login or key files: $(printf '%s' "$hits" | tr '\n' ' ')"
+my @bad;
 
-# Added lines, except in lock files. Only the file name is printed, never the value.
-scan() { # $1 what it is, $2 pattern to find, $3 pattern that is fine
-  for f in $(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -G"$2" -- . ':(exclude)*package-lock.json' | tr ' ' '?'); do
-    if git diff --cached -U0 --no-color --no-ext-diff -- "$f" | grep -E '^\+' | grep -vE '^\+\+\+ ' | grep -oE "$2" | grep -qvE "$3"; then
-      add "$1 in $f"
-    fi
-  done
-}
-scan "An email address" '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}' \
-  '@((.*\.)?example\.(com|org|net)|users\.noreply\.github\.com|.*\.(test|example|invalid)|(nba|github)\.com|courtside\.app)$|^git@'
-scan "An API key" 'sk-[A-Za-z0-9_-]{24,}|(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' \
-  '^$'
-
-[ -z "$bad" ] && exit 0
+# Files that hold logins, keys or a whole database, whatever is in them.
+open(my $names, '-|', qw(git diff --cached --name-only -z --diff-filter=ACMR)) or die "can't run git: $!\n";
 {
-  echo "Commit stopped: this repository is public, and the commit holds something private."
-  printf '%s' "$bad"
-  echo "Take it out (git restore --staged <file>, and add it to .gitignore), or commit with --no-verify if it is fine."
-} >&2
-exit 1
+    local $/ = "\0";
+    while (my $f = <$names>) {
+        chomp $f;
+        next if $f =~ /\.(example|sample|template)$/i;
+        push @bad, "a login, key or database file: $f"
+            if $f =~ m{(^|/)(\.wrangler|\.aws|\.ssh|\.courtside-publisher)/}i
+            || $f =~ m{(^|/)[^/]*\.env(\.[^/]*)?$}i
+            || $f =~ m{(^|/)(\.npmrc|\.pypirc|\.netrc|\.dev\.vars|id_rsa|id_ed25519|credentials(\.json)?|ai-config\.json|wrangler-account\.json)$}i
+            || $f =~ /\.(pem|p12|pfx|key|db|sqlite3?)$/i;
+    }
+}
+close $names or die "git could not list the commit's files\n";
+
+my $email = qr/(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64}\@(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24})(?![A-Za-z0-9-])/;
+my $fine = qr/\@(?:.*\.)?example\.(?:com|org|net)$|\@users\.noreply\.github\.com$|\.(?:test|example|invalid)$
+    |\@(?:nba|github)\.com$|\@courtside\.app$|^git\@|^no-?reply\@|\@[0-9]+x\.(?:png|jpe?g|webp|gif|svg|ico)$/xi;
+my $sep = qr/["'\s:=]{1,6}/;
+my @secrets = (
+    ['an API key', qr/(?<![A-Za-z0-9_-])sk-(?!test-)(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{24,}/],
+    ['an API key', qr/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}/],
+    ['a private key', qr/-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+    ['an AWS secret key', qr/secret_?access_?key$sep[A-Za-z0-9\/+]{40}(?![A-Za-z0-9\/+])/i],
+    ['an AWS account ID', qr/\barn:aws:[a-z0-9-]*:[a-z0-9-]*:(?!123456789012)[0-9]{12}:|\bcourtside-[0-9]{12}-/],
+    ['a Cloudflare account ID', qr/\baccounts?(?:[_ -]?id$sep|\/)[0-9a-f]{32}\b/i],
+    ['an ESPN login cookie', qr/\bespn_s2$sep(?=[A-Za-z%+\/=]*[0-9])[A-Za-z0-9%+\/=]{60,}/i],
+);
+
+# Added lines, except in lock files and formats that are only ever binary. --text and dropping the zero bytes
+# make UTF-16 readable, which is how Windows PowerShell saves a command's output.
+my @skip = map { ":(exclude,icase)*.$_" } qw(png jpg jpeg gif webp ico icns woff woff2 ttf joblib exe dll zip gz pdf);
+open(my $diff, '-|', qw(git diff --cached -U0 --text --no-color --no-ext-diff --no-textconv --diff-filter=ACMR
+    --src-prefix=a/ --dst-prefix=b/ -- .), ':(exclude)*package-lock.json', @skip) or die "can't run git: $!\n";
+binmode $diff;
+my ($file, $header, %seen) = ('', 1);
+while (my $line = <$diff>) {
+    if ($line =~ /^diff --git /) { $header = 1; next }
+    if ($header) {
+        $file = $1 if $line =~ m{^\+\+\+ "?b/(.*?)"?\t?\r?\n};
+        $header = 0 if $line =~ /^@@ /;
+        next;
+    }
+    next unless $line =~ s/^\+//;
+    my $binary = $line =~ tr/\0//d;
+    # Only the file and the kind are ever printed, never the value.
+    if (index($line, '@') >= 0) {
+        while ($line =~ /$email/g) {
+            my $found = $1;
+            next if $found =~ $fine;
+            next if $binary && $found !~ /^.{3,}\@.{3,}\.(?:com|net|org|edu|gov|io|co|ca|uk|me|app|dev)$/i;
+            push @bad, "an email address in $file" unless $seen{"email $file"}++;
+        }
+    }
+    for (@secrets) {
+        my ($what, $pattern) = @$_;
+        push @bad, "$what in $file" if $line =~ $pattern && !$seen{"$what $file"}++;
+    }
+}
+close $diff or die "git could not show the commit's changes\n";
+
+exit 0 unless @bad;
+print STDERR "Commit stopped: this repository is public, and the commit holds something private.\n",
+    (map { "  $_\n" } @bad),
+    "Take it out (git restore --staged <file>, and add it to .gitignore), or commit with --no-verify if it is fine.\n";
+exit 1;

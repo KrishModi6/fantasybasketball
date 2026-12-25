@@ -4,8 +4,9 @@
 // model call comes here. The client token is baked into release builds, so it identifies
 // the app, not a person. The limits in D1 are what actually cap spend: per device, per network,
 // per minute, per day, per month and at once. A device id is whatever the caller sends, so on its own
-// it stops nobody who unpacks the app: a new id is a new allowance. The network limit is what does,
-// and the monthly one bounds the bill whatever happens.
+// it stops nobody who unpacks the app: a new id is a new allowance. The network limit is what slows them
+// down, and the monthly one bounds the number of calls whatever happens. Neither is a limit in dollars:
+// that is the monthly budget of the key's project on OpenAI's side.
 //
 // It also carries a league admin's trade rulings between desktop apps, since each app has its own database.
 // Any copy can read a league's rulings. Writing takes the key only the admin's copy holds: the first copy to
@@ -52,15 +53,16 @@ export const inEastern = ms =>
 const dayInEastern = ms => new Date(ms).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'long', day: 'numeric' });
 const OWN_KEY = 'To keep going now, add your own OpenAI key in the Assistant\'s settings.';
 
-// Who is calling, as far as Cloudflare can tell: the IPv4 address, or an IPv6 address's /64, which is one
-// home's worth. Only a hash that changes every day is stored, and it's deleted when the day is over.
+// Who is calling, as far as Cloudflare can tell: the IPv4 address, or the /48 an IPv6 address is in. One
+// home or rented server can hold anything from a /64 to a /48, so counting a /64 would hand it up to 65,536
+// allowances. Only a hash that changes every day is stored, and it's deleted when the day is over.
 export function networkOf(ip) {
   if (!ip) return 'unknown';
   if (!ip.includes(':')) return ip;
   const [head, tail = ''] = ip.toLowerCase().split('::');
   const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
   const groups = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
-  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':');
+  return groups.slice(0, 3).map(g => g.replace(/^0+(?=.)/, '')).join(':');
 }
 
 async function matchesToken(header, expected) {
@@ -121,8 +123,9 @@ export async function reserveModel(db, env, deviceId, ip = '', now = Date.now())
   const dayEnd = (dayNumber + 1) * 86_400_000, minuteEnd = (Math.floor(now / 60_000) + 1) * 60_000;
   const at = new Date(now);
   const month = `month:${at.toISOString().slice(0, 7)}`, monthEnd = Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1);
-  // CLIENT_TOKEN salts the hash; without it, all four billion IPv4 addresses could be tried against a stored one.
-  const network = `network:${(await sha256Hex(`${env.CLIENT_TOKEN}|${dayNumber}|${networkOf(ip)}`)).slice(0, 32)}:${dayNumber}`;
+  // Salted with a secret that never leaves the Worker (the client token is in every release): without that, all
+  // four billion IPv4 addresses could be tried against a stored hash.
+  const network = `network:${(await sha256Hex(`${env.OPENAI_API_KEY}|${dayNumber}|${networkOf(ip)}`)).slice(0, 32)}:${dayNumber}`;
   const caps = [[month, monthEnd, l.perMonth], [day, dayEnd, l.perDay], [minute, minuteEnd, l.perMinute],
     [device, dayEnd, l.perDeviceDay], [network, dayEnd, l.perNetworkDay]];
   const sql = (query, ...args) => db.prepare(query).bind(...args);

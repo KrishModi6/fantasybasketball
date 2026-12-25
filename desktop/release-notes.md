@@ -1,6 +1,13 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.4.1
+## What's new in 7.4.2
+
+- **Scores keep up while the app is in the background.** During games Courtside now refreshes your ESPN league every 3 minutes even when it's minimized or behind other windows. Before, the 3-minute refresh stopped whenever you couldn't see the page.
+- **Win odds are saved before tip-off.** Courtside refreshes once in the 15 minutes before the day's first game, so each day in **Matchups** starts from odds that know the latest injuries. The app has to be running.
+- **A fuller win-chance chart.** It keeps a point about every 10 minutes during games. A day whose first refresh came after its games started now says **After tip-off**, not **Not refreshed**.
+- **The built-in AI's daily allowance is getting smaller.** The Assistant works out of the box on a key that every copy of Courtside shares, so a tighter limit keeps one person from using it up for everyone. It covers about 40 to 75 questions a day on each computer. If you reach it, add your own OpenAI key in the Assistant's settings to keep going.
+
+## In 7.4.1
 
 - **The Windows installer no longer vanishes on the first try.** On some computers it closed by itself a second or two after starting, before installing anything. In our tests that hit 12 of 80 first installs of 7.4.0, and none of 160 with the fix. Updates from inside the app weren't affected.
 - **Windows can tell what Courtside is.** The engine that runs behind the app had no name, version or publisher in Windows, which can make virus scanners suspicious. Now it has all three, and Microsoft Defender scans every new version before it's released.

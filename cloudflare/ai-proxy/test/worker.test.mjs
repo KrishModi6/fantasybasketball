@@ -131,9 +131,10 @@ test('a new device id is not a new allowance: the network has one of its own', a
 
 test('an IPv6 home counts once, however many addresses it uses', () => {
   assert.equal(networkOf('2001:db8:1:2:aaaa::1'), networkOf('2001:0db8:0001:0002:bbbb:cccc:dddd:eeee'));
-  assert.notEqual(networkOf('2001:db8:1:2::1'), networkOf('2001:db8:1:3::1'));
-  assert.equal(networkOf('2001:db8::1'), '2001:db8:0:0');
-  assert.equal(networkOf('::1'), '0:0:0:0');
+  assert.equal(networkOf('2001:db8:1:2::1'), networkOf('2001:db8:1:ffff::1'), 'a home can hold many /64s');
+  assert.notEqual(networkOf('2001:db8:1::1'), networkOf('2001:db8:2::1'));
+  assert.equal(networkOf('2001:db8::1'), '2001:db8:0');
+  assert.equal(networkOf('::1'), '0:0:0');
   assert.equal(networkOf('203.0.113.7'), '203.0.113.7');
 });
 
