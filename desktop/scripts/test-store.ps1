@@ -18,13 +18,26 @@ function Assert($ok, $what) {
   if (-not $ok) { throw "Failed: $what" }
   "ok: $what"
 }
+# What's running, what the Store copy has written, and what Windows says about it, for when something never happens.
+function Show-State {
+  $running = @(Get-Process Courtside, courtside-engine -ErrorAction Ignore)
+  "$($running.Count) Courtside processes running"
+  $running | ForEach-Object { "  $($_.Id) $($_.StartTime.ToString('HH:mm:ss')) '$($_.MainWindowTitle)' $($_.Path)" }
+  Get-ChildItem "$env:LOCALAPPDATA\Packages\Courtside*\LocalState" -Recurse -Depth 2 -ErrorAction Ignore |
+    ForEach-Object { "  $($_.LastWriteTime.ToString('HH:mm:ss')) $($_.Length) $($_.FullName)" }
+  Get-Content "$env:LOCALAPPDATA\Packages\Courtside*\LocalState\Courtside\logs\engine.log" -Tail 20 -ErrorAction Ignore
+  foreach ($log in "Application", "Microsoft-Windows-AppModel-Runtime/Admin", "Microsoft-Windows-TWinUI/Operational") {
+    Get-WinEvent -FilterHashtable @{ LogName = $log; StartTime = (Get-Date).AddMinutes(-4) } -ErrorAction Ignore |
+      Select-Object -First 15 | ForEach-Object { "  [$log] $($_.TimeCreated.ToString('HH:mm:ss')) $($_.Id) $($_.Message -replace '\s+', ' ')" }
+  }
+}
 function Wait-For($what, [scriptblock] $check, $seconds = 120) {
   for ($i = 0; $i -lt $seconds; $i++) {
     $found = & $check
     if ($found) { return $found }
     Start-Sleep 1
   }
-  Get-Process | Where-Object { $_.Path -like "*Courtside*" } | Format-Table Id, MainWindowTitle, Path -Wrap | Out-Host
+  Show-State | Out-Host
   throw "Timed out waiting for $what"
 }
 # The address of the engine running from under `$folder`, once it answers.
