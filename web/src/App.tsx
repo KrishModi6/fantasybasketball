@@ -51,7 +51,8 @@ const Router = window.location.protocol === "file:" ? HashRouter : BrowserRouter
 
 export function App() {
   return (
-    <Router>
+    // Show a page the moment its tab is clicked. By default, router 7 keeps the old one up while the new one loads.
+    <Router useTransitions={false}>
       <ToastProvider>
         <AuthProvider>
           <Routes>
