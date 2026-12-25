@@ -39,6 +39,14 @@ Open http://localhost:5173, create an account, then choose **Demo league** or **
 
 If `web/dist` exists (after `npm run build`), the API serves the website itself on port 8000, so one terminal is enough. That's what the README's quickstart does.
 
+### Before your first commit
+
+The repository is public, so turn on the check that stops a commit with something private in it (login caches, key files, API keys, email addresses). Once per clone, and it covers every worktree:
+
+```bash
+sh .githooks/install.sh
+```
+
 ## Project layout
 
 ```

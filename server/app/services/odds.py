@@ -21,9 +21,12 @@ from fbb.xfp import EASTERN
 from ..orm import League, MatchupOdds
 from .analysis import get_analysis
 
-# A newer refresh of the same matchup replaces one this recent (refreshes come every 3 minutes during games),
-# unless the day's first game tipped off in between: that one is the day's "going in" odds.
-REPLACE_WITHIN = timedelta(minutes=10)
+# Refreshes come every 3 minutes during games, so the chart keeps about one reading every 10 minutes: a
+# matchup's newest reading is replaced by the next one unless it came at least this long after the reading
+# before it. Before, a reading was replaced by any newer one within 10 minutes, and a run of refreshes 3 to 7
+# minutes apart kept only its last: a whole evening of games could leave one point. The newest reading before
+# the day's first tip-off is never replaced by one after it: it's that day's "going in" odds.
+KEEP_EVERY = timedelta(minutes=10)
 KEEP = timedelta(days=400)
 EVENING = time(19)  # when a day's first game is taken to tip off if the schedule doesn't say
 
@@ -55,6 +58,14 @@ def _weeks_to_record(snap: LeagueSnapshot) -> list[int]:
     return out
 
 
+def _replaceable(newest, before, today: int, tip: datetime | None, at: datetime) -> bool:
+    """Whether a matchup's newest saved reading gives way to one taken at ``at`` (see KEEP_EVERY)."""
+    t = _aware(newest.recorded_at)
+    if newest.period != today or (tip is not None and t < tip <= at):
+        return False  # an earlier day's last reading, or today's odds going into the games
+    return t - _aware(before.recorded_at) < KEEP_EVERY
+
+
 def record_odds(db: Session, league: League) -> int:
     """Simulate every matchup of the current week as the page would (same seed and number of runs) and save
     the odds. Adds rows to the session without committing; returns how many."""
@@ -78,11 +89,12 @@ def record_odds(db: Session, league: League) -> int:
             same = (MatchupOdds.league_id == league.id, MatchupOdds.season == season,
                     MatchupOdds.matchup_period == mp, MatchupOdds.home_id == m.home_team_id,
                     MatchupOdds.away_id == m.away_team_id)
-            recent = db.scalars(select(MatchupOdds).where(*same, MatchupOdds.period == today,
-                                                          MatchupOdds.recorded_at >= at - REPLACE_WITHIN)).all()
-            stale = [o.id for o in recent if not (tip is not None and _aware(o.recorded_at) < tip <= at)]
-            if stale:
-                db.execute(delete(MatchupOdds).where(MatchupOdds.id.in_(stale)))
+            # Plain columns, not rows: loaded rows would make the deletes below compare SQLite's zone-less
+            # times with aware ones in Python.
+            newest = db.execute(select(MatchupOdds.id, MatchupOdds.period, MatchupOdds.recorded_at).where(*same)
+                                .order_by(MatchupOdds.recorded_at.desc(), MatchupOdds.id.desc()).limit(2)).all()
+            if len(newest) == 2 and _replaceable(newest[0], newest[1], today, tip, at):
+                db.execute(delete(MatchupOdds).where(MatchupOdds.id == newest[0].id))
             db.add(MatchupOdds(
                 league_id=league.id, season=season, matchup_period=mp, period=today,
                 home_id=m.home_team_id, away_id=m.away_team_id,
@@ -106,8 +118,9 @@ def _point(o: MatchupOdds, flip: bool) -> dict:
 def odds_history(db: Session, league_id: str, ctx: AnalysisContext, mp: int, team_a: int, team_b: int) -> dict:
     """The saved odds of ``team_a`` against ``team_b`` in matchup period ``mp``: every point (for the chart) and
     the odds going into each game day played so far, which are the last saved before that day's first tip-off
-    and after the previous game day's. A finished week adds its result. ``scheduled`` is False when the two
-    teams don't meet that week, and nothing is saved for such a pairing."""
+    and after the previous game day's (``after_tip`` is the first saved during a day's games when none was
+    saved before them). A finished week adds its result. ``scheduled`` is False when the two teams don't meet
+    that week, and nothing is saved for such a pairing."""
     snap = ctx.s
     all_days = sorted(snap.settings.matchup_periods.get(mp) or [])
     start = _midnight(snap, all_days[0]) if all_days else None
@@ -138,8 +151,12 @@ def odds_history(db: Session, league_id: str, ctx: AnalysisContext, mp: int, tea
         for at, p in points:
             if (since is None or at >= since) and (tip is None or at < tip):
                 going_in = p
+        # None saved before the games: the first saved once they'd started, if any, so the page can tell
+        # "Courtside wasn't open that day" from "it first refreshed after tip-off".
+        after_tip = None if going_in is not None or tip is None else next(
+            (p for at, p in points if p["period"] == d and at >= tip), None)
         dt = snap.schedule.period_dates.get(d)
-        days.append({"period": d, "date": dt.isoformat() if dt else None, "odds": going_in})
+        days.append({"period": d, "date": dt.isoformat() if dt else None, "odds": going_in, "after_tip": after_tip})
         since = tip
     final = bool(all_days) and max(all_days) < snap.current_period
     if final:

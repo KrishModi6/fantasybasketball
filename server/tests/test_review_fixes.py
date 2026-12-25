@@ -389,8 +389,8 @@ def test_a_failed_refresh_is_tried_again_in_5_minutes_then_backs_off(client, mon
     league_id = _league(user_id)
     source = _Flaky(down=3)
     events = _quiet_sync(monkeypatch, source)
-    with SessionLocal() as db:  # synced moments ago, so the hourly schedule alone would wait about an hour
-        db.get(League, league_id).last_synced_at = datetime.now(timezone.utc)
+    with SessionLocal() as db:  # synced 2 minutes ago, so the hourly schedule alone would wait about an hour
+        db.get(League, league_id).last_synced_at = datetime.now(timezone.utc) - timedelta(minutes=2)
         db.commit()
 
     waits = []
@@ -435,6 +435,102 @@ def test_a_refresh_cut_off_when_the_app_closed_is_tried_again_when_it_opens(clie
     assert sync.retry_at(league_id) is None
     assert league_id in sync.due_leagues(outdated=True)  # the first check after the app starts
     assert league_id not in sync.due_leagues()  # later checks wait for the schedule, as before
+
+
+def test_the_engine_refreshes_during_games_and_just_before_them_with_no_page_looking(client):
+    # Only a page on screen used to refresh every few minutes during games: with Courtside minimized or
+    # covered, the hourly schedule left 8:22 to 9:05 PM without a refresh in the middle of Friday's games.
+    user_id, _ = _user()
+    snap = make_snapshot()
+    tip = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2)
+    snap.schedule.tipoffs = {snap.current_period: (tip, tip + timedelta(hours=2))}  # first and last tip-off
+    league_id = _league(user_id, source="espn", snap=snap)
+
+    def synced(at: datetime) -> None:
+        with SessionLocal() as db:
+            league = db.get(League, league_id)
+            league.sync_interval_hours = 24.0  # so only the games make it due
+            league.last_synced_at = at
+            db.commit()
+
+    synced(tip - timedelta(hours=3))
+    assert league_id not in sync.due_leagues(tip - timedelta(minutes=20))
+    assert league_id in sync.due_leagues(tip - timedelta(minutes=14))  # the odds going into the games
+    synced(tip - timedelta(minutes=10))
+    assert league_id not in sync.due_leagues(tip - timedelta(minutes=1))  # once is enough before tip-off
+    assert league_id in sync.due_leagues(tip + timedelta(minutes=1))  # the games are on
+    synced(tip + timedelta(hours=1))
+    assert league_id not in sync.due_leagues(tip + timedelta(hours=1, minutes=2))
+    assert league_id in sync.due_leagues(tip + timedelta(hours=1, minutes=3))
+    # Every 3 minutes until the last game should be over (its tip-off plus 3 hours), then the league's interval.
+    synced(tip + timedelta(hours=4, minutes=55))
+    assert league_id in sync.due_leagues(tip + timedelta(hours=4, minutes=59))
+    synced(tip + timedelta(hours=5))
+    assert league_id not in sync.due_leagues(tip + timedelta(hours=5, minutes=10))
+
+
+def test_a_league_still_on_yesterday_is_refreshed_before_tonights_games(client):
+    # A league can refresh as rarely as every 48 hours, so its newest snapshot may be on yesterday. Looking only
+    # at that day's games would miss tonight's altogether.
+    user_id, _ = _user()
+    snap = make_snapshot()
+    tonight = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=6)
+    yesterday = tonight - timedelta(days=1)
+    snap.schedule.tipoffs = {snap.current_period: (yesterday, yesterday + timedelta(hours=2)),
+                             snap.current_period + 1: (tonight, tonight + timedelta(hours=2))}
+    espn, *others = (_league(user_id, source=s, snap=snap) for s in ("espn", "demo", "file", "flaim"))
+    with SessionLocal() as db:
+        for lid in (espn, *others):
+            league = db.get(League, lid)
+            league.sync_interval_hours = 48.0
+            league.last_synced_at = yesterday + timedelta(hours=6)
+        db.commit()
+    assert espn not in sync.due_leagues(tonight - timedelta(minutes=20))
+    assert espn in sync.due_leagues(tonight - timedelta(minutes=14))
+    due = sync.due_leagues(tonight + timedelta(minutes=30))
+    assert espn in due and not set(others) & set(due)  # nothing live to fetch for those
+
+
+def test_nba_games_after_the_leagues_last_matchup_dont_refresh_it_every_few_minutes(client):
+    user_id, _ = _user()
+    snap = make_snapshot()
+    last = max(d for week in snap.settings.matchup_periods.values() for d in week)
+    tip = datetime.now(timezone.utc).replace(microsecond=0)
+    snap.schedule.tipoffs = {last: (tip, tip), last + 1: (tip + timedelta(days=1), tip + timedelta(days=1))}
+    league_id = _league(user_id, source="espn", snap=snap)
+    with SessionLocal() as db:
+        league = db.get(League, league_id)
+        league.sync_interval_hours = 48.0
+        league.last_synced_at = tip - timedelta(hours=1)
+        db.commit()
+    assert league_id in sync.due_leagues(tip + timedelta(minutes=30))  # the league's last night
+    assert league_id not in sync.due_leagues(tip + timedelta(days=1, minutes=30))
+
+
+def test_a_scheduled_refresh_leaves_a_league_a_page_is_already_refreshing(client, monkeypatch):
+    # With three leagues due at once the third waits its turn, and its open page can start it meanwhile.
+    league_id = _league(_user()[0])
+    fetched = []
+
+    class Counting(_Connector):
+        def fetch_snapshot(self):
+            fetched.append(1)
+            return super().fetch_snapshot()
+
+    monkeypatch.setattr(sync, "build_connector", lambda league: Counting())
+    with SessionLocal() as db:
+        db.get(League, league_id).last_sync_status = "running"
+        db.commit()
+    sync.run_sync(league_id, "scheduled")
+    assert not fetched and _status(league_id)[0] == "running"
+    sync.run_sync(league_id, "auto")  # the page's own: the route marked it running before it started
+    sync.run_sync(league_id, "scheduled")  # its turn comes just after the page's refresh finished
+    assert len(fetched) == 1 and _status(league_id)[0] == "ok"
+    with SessionLocal() as db:
+        db.get(League, league_id).last_synced_at -= timedelta(minutes=3)
+        db.commit()
+    sync.run_sync(league_id, "scheduled")
+    assert len(fetched) == 2 and _status(league_id)[0] == "ok"
 
 
 def test_the_league_says_when_a_failed_refresh_is_tried_again(client, monkeypatch):
