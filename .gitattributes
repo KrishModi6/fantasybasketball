@@ -3,5 +3,3 @@
 *.joblib binary
 *.woff2 binary
 *.exe binary
-# Shell scripts Git runs itself: Windows line endings would break them.
-.githooks/* text eol=lf
