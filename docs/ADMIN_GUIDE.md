@@ -51,7 +51,7 @@ Put it behind HTTPS (Caddy, nginx, or your host's TLS). WebSockets must be proxi
 **Desktop builds.**
 - Windows: `npm run dist:win` (in `desktop/`).
   - On a machine without Developer Mode, electron-builder may fail to unpack its signing tools (a symlink privilege error). Enable Developer Mode, or pre-extract `winCodeSign` into `%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\winCodeSign-2.6.0`.
-  - Code signing needs a certificate (`CSC_LINK`, `CSC_KEY_PASSWORD`).
+  - Code signing: see [Signing the Windows app](DEVELOPMENT.md#signing-the-windows-app).
 - macOS: `npm run dist:mac` on a Mac. Notarisation needs an Apple Developer ID (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`).
 - Point users' desktop apps at your server: the sign-in screen has a server address field, or set `COURTSIDE_SERVER` at build time.
 
@@ -119,5 +119,5 @@ Every member can vote fair or not fair on the trades that went through: real tra
 - ESPN cookies and Flaim tokens are Fernet-encrypted at rest and never returned by the API.
 - League data is visible only to members. Non-members get `404`, so league IDs can't be probed.
 - Invite codes are 8 characters from a 32-symbol alphabet (~10¹² combinations), expire (30 days by default), and can be revoked or use-limited.
-- Uploads are capped at 2 MB and parsed as data only.
+- Uploads are capped at 8 MB and parsed as data only.
 - The desktop app runs with context isolation, sandboxing and no Node integration. It serves only its bundled files and opens external links in the system browser.

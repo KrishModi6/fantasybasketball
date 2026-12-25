@@ -13,7 +13,7 @@ How Courtside is built, packaged, released and deployed. To set up a copy you ca
 
 ## Running it while you work
 
-You need Python 3.11 or 3.12 and Node 22.12 or newer. Python 3.13 doesn't work yet, because the pinned `numpy` has no build for it. LightGBM also needs an OpenMP library: `brew install libomp` on a Mac, `libgomp1` on a bare Linux install. On an Apple silicon Mac the pinned packages need macOS 14 or newer.
+You need Python 3.11 or 3.12 and Node 22.12 or newer. Python 3.13 doesn't work yet, because the pinned `numpy` has no build for it. LightGBM also needs an OpenMP library: `brew install libomp` on a Mac, `libgomp1` on a bare Linux install. On a Mac the pinned packages need an M1 chip or newer and macOS 14 or newer.
 
 ```bash
 cd server
@@ -82,10 +82,31 @@ Without a bundled engine (plain `npm start` before `npm run build:engine`), the 
 
 ### Building the installers
 
-`npm run build:engine` needs PyInstaller in `server/.venv` (`pip install pyinstaller`; the release workflow pins the version it uses).
+`npm run build:engine` needs PyInstaller in `server/.venv` (`pip install pyinstaller`). The release workflow pins the version, and on Windows compiles PyInstaller's starter program itself: the ready-made one is in so much malware that some virus scanners distrust any app with it.
 
 - **Windows:** `npm run dist:win` → `desktop/release/Courtside-Setup-<version>.exe` (builds and self-tests the engine first).
 - **macOS:** `npm run dist:mac` on a Mac → `Courtside-<version>-mac-arm64.zip`, ad-hoc signed by `desktop/scripts/sign-mac.js` (an electron-builder `afterPack` hook: electron-builder 25 skips signing for `"identity": "-"`, so releases up to 0.6.4 had no real signature and macOS called them "damaged"). The release workflow checks the signature on the shipped zip. Without an Apple Developer ID, friends approve it once: the release notes walk through moving it to Applications and clearing the download flag (`xattr -cr /Applications/Courtside.app`) or using System Settings > Privacy & Security > Open Anyway.
+
+### Signing the Windows app
+
+"Windows protected your PC" is SmartScreen, which goes by how well Windows knows a program, not by a virus scan. (The release workflow scans every build with Microsoft Defender and stops if it finds anything.) An unsigned app starts from nothing with each version. A signed one builds its reputation under the certificate, so the warning fades as people install it: [Microsoft says](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) to expect several weeks and hundreds of installs, and that EV certificates no longer skip this. A certificate you make yourself doesn't help, because nobody else's computer trusts it.
+
+The workflow signs the installer and every program in the app once it has a signing account to use:
+
+1. Set up [Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart), Microsoft's signing service (from $9.99 a month), with a **Public Trust** certificate profile. It needs a paid Azure subscription. Individuals have to be in the US or Canada and prove who they are, which can take up to 30 business days, and the signature shows everyone their legal name.
+2. In Microsoft Entra ID, register an app, make it a client secret, and give the app the **Artifact Signing Certificate Profile Signer** role on the signing account.
+3. Add six repository secrets (**Settings > Secrets and variables > Actions**):
+
+   | Secret | What it is |
+   |---|---|
+   | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | The registered app's directory ID, its own ID and its client secret |
+   | `SIGNING_ENDPOINT` | The signing service's address in the account's region, like `https://eus.codesigning.azure.net` |
+   | `SIGNING_ACCOUNT`, `SIGNING_PROFILE` | The names of the signing account and the certificate profile |
+4. Run the release workflow with `-f publish=false`. **Check the Windows app's signatures** fails unless every program is signed and timestamped.
+
+After that every release is signed, and installed apps update to it as usual. Client secrets run out after two years at most, and then the build fails until there's a new one.
+
+To try all this without an account, run the workflow with `-f rehearse_signing=true`. It signs with a throwaway certificate that only the build machine trusts, and never publishes.
 
 ### Releases
 

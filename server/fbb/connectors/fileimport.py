@@ -113,6 +113,7 @@ class FileConnector(LeagueConnector):
         if "snapshot" in self.spec:
             snap = LeagueSnapshot.model_validate(self.spec["snapshot"])
             snap.source = "file"
+            snap.warnings = _one_team_each(snap) + snap.warnings
             return snap
         from .demo import DemoConnector
 
@@ -124,14 +125,20 @@ class FileConnector(LeagueConnector):
         for pid, p in base.players.items():
             by_name.setdefault(normalize_name(p.name), pid)
 
-        warnings: list[str] = []
+        repeated: list[str] = []
+        unmatched: list[str] = []
         teams: list[FantasyTeam] = []
         for i, t in enumerate(self.spec.get("teams", []), 1):
             ft = FantasyTeam(id=i, name=t["name"][:60], abbrev=_abbrev(t["name"]), owner_name=t.get("owner"))
             for entry in t.get("players", []):
                 pid = str(entry.get("player_id") or "") or by_name.get(normalize_name(entry["name"]))
                 if not pid or pid not in base.players:
-                    warnings.append(f"{t['name']}: couldn't match '{entry.get('name')}'")
+                    unmatched.append(f"{t['name']}: couldn't match '{entry.get('name')}'")
+                    continue
+                holder = base.players[pid].fantasy_team_id
+                if holder is not None:  # a player has one team, and the first in the file keeps him
+                    first = teams[holder - 1].name if holder < i else ft.name
+                    repeated.append(f"{t['name']}: left out '{entry['name']}', already on {first}")
                     continue
                 slot = entry.get("slot", "BE")
                 ft.roster.append(RosterEntry(player_id=pid, slot=slot if slot in SLOT_CODE_TO_ESPN else "BE"))
@@ -167,8 +174,27 @@ class FileConnector(LeagueConnector):
         return LeagueSnapshot(
             settings=settings, teams=teams, players=base.players, matchups=matchups, schedule=base.schedule,
             current_period=base.current_period, current_matchup_period=current_mp, news=base.news,
-            source="file", fetched_at=datetime.now(timezone.utc), warnings=warnings,
+            source="file", fetched_at=datetime.now(timezone.utc), warnings=repeated + unmatched,
         )
+
+
+def _one_team_each(snap: LeagueSnapshot) -> list[str]:
+    """Leaves each player on the first team that lists him, and says who was left out of where."""
+    holder: dict[str, FantasyTeam] = {}
+    left_out = []
+    for t in snap.teams:
+        keep = []
+        for e in t.roster:
+            first = holder.setdefault(e.player_id, t)
+            if first is t and all(k.player_id != e.player_id for k in keep):
+                keep.append(e)
+                continue
+            p = snap.players.get(e.player_id)
+            left_out.append(f"{t.name}: left out '{p.name if p else e.player_id}', already on {first.name}")
+            if p:
+                p.fantasy_team_id = first.id
+        t.roster = keep
+    return left_out
 
 
 def _abbrev(name: str) -> str:

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from .constants import (
     DEFAULT_CATEGORIES,
@@ -23,12 +23,19 @@ from .constants import (
 class ScoringSettings(BaseModel):
     kind: Literal["points", "categories"] = "points"
     # Points leagues: stat key -> fantasy points per unit.
-    points: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_POINTS_SCORING))
+    points: dict[str, FiniteFloat] = Field(default_factory=lambda: dict(DEFAULT_POINTS_SCORING))
     # Category leagues: ordered list of category keys (e.g. "FG%", "3PM", "TO").
     categories: list[str] = Field(default_factory=lambda: list(DEFAULT_CATEGORIES))
 
     # How a week is decided: one win for the most points or categories, or a win, loss or tie for every category.
     each_category: bool = False
+    # How many categories the league counts, with any Courtside doesn't know. 0: just the ones above.
+    category_count: int = 0
+
+    @property
+    def results_per_week(self) -> int:
+        """Wins, losses and ties a week adds to a team's record."""
+        return max(self.category_count, len(self.categories), 1) if self.each_category else 1
 
     def fantasy_points(self, stats: dict[str, float]) -> float:
         total = 0.0

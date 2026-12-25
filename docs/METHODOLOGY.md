@@ -452,11 +452,11 @@ Unlike the team‑minutes budget the app dropped (section 1.6), which ran about 
 
 ### 1.5.4 When an injured player comes back
 
-ESPN's return date is the first day a player might be back, not the day he is. ESPN doesn't keep its old injury reports, but the Internet Archive has copies of the public page: 231 of them from January 2024 to December 2026, matched here with the games that followed. This is how often a player listed Out really played, when his date took in at least one of his team's games (7,615 listings):
+ESPN's return date is the first day a player might be back, not the day he is. ESPN doesn't keep its old injury reports, but the Internet Archive has copies of the public page: 203 of them from January 2024 to December 2026, matched here with the games that followed. This is how often a player listed Out really played, when his date took in at least one of his team's games (7,590 listings):
 
 | | Before the date | 1st game after it | 2nd | 3rd | 5th | 10th |
 |---|---|---|---|---|---|---|
-| Played | 3% | 22% | 28% | 34% | 42% | 50% |
+| Played | 3% | 21% | 28% | 33% | 41% | 49% |
 
 So a listed player comes back gradually. The chance he's back by his team's *k*-th game, counted from the next one or from the first after the date, is
 
@@ -507,7 +507,7 @@ Only structured signals change numbers, and each has a cap:
 
 | Signal | Effect | Bound |
 |---|---|---|
-| ESPN injury status / return date | Games missed only (rates untouched). Out, on IR and day-to-day: a gradual return (§1.5.4). Without a return date, a suspension counts 3 games, doubtful 0.75 and questionable 0.4. A return date before his team's next game is ignored | Never more than the team's games left |
+| ESPN injury status / return date | Games missed only (rates untouched). Out, on IR and day-to-day: a gradual return (§1.5.4). Without a return date, a suspension counts 3 games, doubtful 0.75 and questionable 0.4. A return date before his team's next game is ignored, except that it ends a suspension if it hasn't passed | Never more than the team's games left |
 | Return-time phrase in the official injury note ("out 3 to 4 months", "re-evaluated in two weeks", "season-ending") | Games missed only, for a player who is out or on IR, when it says longer than the return date does. A range counts as its middle, less the days since the note was written. Time he has already missed ("has missed the last two weeks") doesn't count | Same |
 | New team since last season | A note for his first 10 games; no number changes | none |
 | League override by a member (logged to the feed) | Minutes, optional games out: counted down as his team plays, and over once he plays | ±15% minutes |

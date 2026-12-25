@@ -31,7 +31,7 @@ export function InviteButton({ league }: { league: League }) {
   if (!canInvite(league)) return null;
   return (
     <>
-      <button className="btn" onClick={() => setOpen(true)} title="Invite your league mates">
+      <button className="btn invite-btn" onClick={() => setOpen(true)} title="Invite your league mates">
         <UserPlus /> <span className="hide-sm">Invite</span>
       </button>
       {open && (

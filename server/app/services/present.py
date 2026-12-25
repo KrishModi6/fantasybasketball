@@ -7,7 +7,7 @@ from dataclasses import asdict
 from fbb import breakout
 from fbb.baseline import RATE_STATS
 from fbb.constants import season_label
-from fbb.strength import MatchupModel
+from fbb.strength import MatchupModel, weeks_left
 from fbb.valuation import player_values
 
 from .analysis import LeagueAnalysis
@@ -229,7 +229,7 @@ def weekly_points(a: LeagueAnalysis) -> dict:
             opp = opponents.get((t.id, mp))
             cells.append({"matchup_period": mp, "proj": _r(mean, 1), "sd": _r(var ** 0.5, 1),
                           "scored": _r(mm.partial.get((t.id, mp)), 1), "opponent_id": opp,
-                          "win_prob": _r(mm.p_win(t.id, opp, mp), 3) if opp is not None else None})
+                          "win_prob": _r(mm.matchup_odds(t.id, opp, mp), 3) if opp is not None else None})
         teams.append({"team_id": t.id, "name": t.name, "abbrev": t.abbrev, "owner": t.owner_name, "weeks": cells})
     return {"scoring": s.settings.scoring.kind, "weeks": weeks, "teams": teams}
 
@@ -238,7 +238,7 @@ def team_detail(a: LeagueAnalysis, team_id: int) -> dict:
     ctx = a.ctx
     t = a.snapshot.team(team_id)
     res, season = a.windows[team_id], a.season[team_id]
-    weeks = max(1.0, len(ctx.days) / 7)
+    weeks = weeks_left(ctx)
     slots = {e.player_id: e.slot for e in t.roster}
     rows = player_rows(a, [e.player_id for e in t.roster])
     for r in rows:
@@ -250,6 +250,7 @@ def team_detail(a: LeagueAnalysis, team_id: int) -> dict:
     upcoming = []
     for mp in ctx.remaining_mps()[:6]:
         m, v = season.by_mp.get(mp, [0.0, 0.0])
+        v += (ctx.late_week_cv(mp) * m) ** 2  # the season's end is less certain, as in the odds
         days = ctx.s.settings.matchup_periods.get(mp, [])
         d0 = ctx.s.schedule.period_dates.get(days[0]) if days else None
         d1 = ctx.s.schedule.period_dates.get(days[-1]) if days else None

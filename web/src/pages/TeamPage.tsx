@@ -112,7 +112,7 @@ export default function TeamPage() {
 
 function Roster({ team, isPoints }: { team: TeamDetail; isPoints: boolean }) {
   const { openPlayer, live } = useLeagueCtx();
-  const weeks = Math.max(1, team.weeks_remaining);
+  const weeks = team.weeks_remaining || 1; // under a week in the season's last days, as in Pts/Wk
   // Points so far today: shown while games are on, and afterwards until tomorrow's first refresh.
   const today = isPoints && (live || team.roster.some((p) => p.today_fp != null));
   type Col = "today" | "fp" | "sd" | "season" | "last10" | "xfp" | "luck" | "mpg" | "next7" | "starts" | "pts" | "vorp";

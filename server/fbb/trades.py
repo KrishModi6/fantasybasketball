@@ -164,6 +164,8 @@ class TradeSide:
     # The same trade on the season numbers ESPN shows (SeenContext); None in a category league.
     seen_delta_pct: float | None = None
     seen_delta_per_week: float | None = None
+    seen_before_ros: float | None = None
+    seen_after_ros: float | None = None
 
 
 def apply_trade(ctx: AnalysisContext, team_id: int, gives: list[str], receives: list[str], pool: list[str] | None = None,
@@ -201,6 +203,11 @@ def trades_closed(ctx: AnalysisContext) -> bool:
         return False
     aware = lambda x: x if x.tzinfo else x.replace(tzinfo=timezone.utc)  # noqa: E731
     return aware(now) > aware(deadline)
+
+
+def _change_pct(change: float, before: float) -> float:
+    """A change as a share of what the team had. From nothing, any gain counts as a whole one."""
+    return change / before if before else float(change > 0)
 
 
 def _weeks(ctx: AnalysisContext) -> float:
@@ -434,7 +441,8 @@ class TradeEvaluator:
             self._category_change(side, before, after, as_is)
         moved = [(p, before) for p in side.outgoing] + [(p, after) for p in side.incoming]
         sd = change_sd((w.points.get(p, 0.0) * self._per_value, w.starts.get(p, 0.0), self._game_sd(p)) for p, w in moved)
-        side.delta_sd_per_week = sd / _weeks(ctx)
+        # Over the same weeks as delta_per_week: a category league counts matchups, and a two-week one once.
+        side.delta_sd_per_week = sd / (_weeks(ctx) if ctx.is_points else max(len(self.yard().mps), 1))
         side.p_gain = chance_of_gain(side.delta_ros, sd)
         return judge(side, ctx), settled
 
@@ -451,7 +459,7 @@ class TradeEvaluator:
         week = lambda w, mp: w.by_mp.get(mp, [0.0, 0.0])[0]  # noqa: E731
         side.before_ros, side.after_ros = before.mean, after.mean
         side.delta_ros = after.mean - before.mean
-        side.delta_pct = side.delta_ros / before.mean if before.mean else 0.0
+        side.delta_pct = _change_pct(side.delta_ros, before.mean)
         side.delta_per_week = side.delta_ros / weeks
         side.delta_vs_roster_per_week = (after.mean - as_is.mean) / weeks
         side.delta_playoffs = sum(week(after, mp) - week(before, mp) for mp in self.playoff_mps)
@@ -475,7 +483,7 @@ class TradeEvaluator:
         gain = (now - was).sum(axis=1)
         side.before_ros, side.after_ros = float(was.sum()), float(now.sum())
         side.delta_ros = float(gain.sum())
-        side.delta_pct = side.delta_ros / side.before_ros if side.before_ros else 0.0
+        side.delta_pct = _change_pct(side.delta_ros, side.before_ros)
         side.delta_per_week = float(gain.mean())
         side.delta_vs_roster_per_week = float((now - plain).sum(axis=1).mean())
         side.delta_near_per_week = float(gain[:NEAR_WEEKS].mean())
@@ -544,6 +552,7 @@ class TradeEvaluator:
             seen_sides, _ = seen._trade_sides(teams, sends, receives)
             for side, s in zip(sides, seen_sides):
                 side.seen_delta_pct, side.seen_delta_per_week = s.delta_pct, s.delta_per_week
+                side.seen_before_ros, side.seen_after_ros = s.before_ros, s.after_ros
 
         if with_sim:
             base = self.base_sim()
@@ -705,7 +714,8 @@ _REVERSED = {"gained": "lost", "lost": "gained", "improved": "weakened", "weaken
 
 def _reversed_side(s: TradeSide, ctx: AnalysisContext) -> TradeSide:
     """One team's side of a trade read the other way round: what undoing it costs is what it gave."""
-    pct = (s.before_ros - s.after_ros) / s.after_ros if s.after_ros else 0.0
+    pct = _change_pct(s.before_ros - s.after_ros, s.after_ros)
+    seen_pct = None if s.seen_delta_pct is None else _change_pct(s.seen_before_ros - s.seen_after_ros, s.seen_after_ros)
     return judge(replace(
         s, gives=s.receives, receives=s.gives, incoming=s.outgoing, outgoing=s.incoming, before_ros=s.after_ros, after_ros=s.before_ros,
         delta_ros=-s.delta_ros, delta_pct=pct, delta_per_week=-s.delta_per_week,
@@ -717,9 +727,7 @@ def _reversed_side(s: TradeSide, ctx: AnalysisContext) -> TradeSide:
         stats=[{**r, "delta_per_week": -r["delta_per_week"]} for r in s.stats],
         categories=[{**c, "before": c["after"], "after": c["before"], "delta": -c["delta"], "change": _REVERSED[c["change"]],
                      "before_total": c["after_total"], "after_total": c["before_total"]} for c in s.categories],
-        # x of the roster before is -x/(1+x) of the roster after
-        seen_delta_pct=None if s.seen_delta_pct is None else (
-            -s.seen_delta_pct / (1 + s.seen_delta_pct) if s.seen_delta_pct > -1 else 0.0),
+        seen_delta_pct=seen_pct, seen_before_ros=s.seen_after_ros, seen_after_ros=s.seen_before_ros,
         seen_delta_per_week=None if s.seen_delta_per_week is None else -s.seen_delta_per_week,
     ), ctx)
 

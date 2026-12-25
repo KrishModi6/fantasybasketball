@@ -1479,9 +1479,14 @@ def test_a_completed_trade_reads_its_season_numbers_the_other_way_round(snapshot
 
     ctx = AnalysisContext(snapshot, ProjectionEngine(snapshot, model=None).project_all())
     s = _reversed_side(TradeSide(1, "A", ["1"], ["9"], delta_pct=0.05, seen_delta_pct=0.1, seen_delta_per_week=4.0,
-                                 p_gain=0.8), ctx)
+                                 seen_before_ros=100.0, seen_after_ros=110.0, p_gain=0.8), ctx)
     assert s.gives == ["9"] and s.receives == ["1"] and s.p_gain == pytest.approx(0.2)
     assert s.seen_delta_pct == pytest.approx(-0.1 / 1.1) and s.seen_delta_per_week == -4.0
+
+    # Undone, the trade leaves the team nothing: what it brought is all gain, not 0%.
+    s = _reversed_side(TradeSide(1, "A", ["1"], ["9"], delta_pct=-1.0, before_ros=9.0, seen_delta_pct=-1.0,
+                                 seen_delta_per_week=-9.0, seen_before_ros=9.0, seen_after_ros=0.0), ctx)
+    assert (s.delta_pct, s.seen_delta_pct) == (1.0, 1.0)
 
 
 def test_an_evaluated_trade_carries_the_season_numbers_and_accepts_on_the_worse(snapshot):

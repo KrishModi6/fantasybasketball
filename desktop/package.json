@@ -1,7 +1,7 @@
 {
   "name": "courtside-desktop",
   "productName": "Courtside",
-  "version": "7.4.0",
+  "version": "7.4.1",
   "description": "Courtside fantasy basketball analytics for macOS and Windows",
   "main": "main.js",
   "author": "Courtside",
@@ -14,15 +14,22 @@
     "start": "npm run build:web && npm run copy:web && electron .",
     "dev": "electron . --dev",
     "dist:win": "npm run build:web && npm run copy:web && npm run build:engine && electron-builder --win nsis --publish never",
+    "dist:win:signed": "npm run dist:win -- --config scripts/sign-win.js",
     "dist:mac": "npm run build:web && npm run copy:web && npm run build:engine && electron-builder --mac zip --publish never",
     "dist:dir": "npm run build:web && npm run copy:web && npm run build:engine && electron-builder --dir --publish never"
   },
   "dependencies": {
-    "electron-updater": "6.3.9"
+    "electron-updater": "6.8.11"
   },
   "devDependencies": {
-    "electron": "33.2.1",
-    "electron-builder": "25.1.8"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "overrides": {
+    "minimatch@^9.0.0": "11.0.23",
+    "minimatch@^10.0.0": "11.0.23",
+    "semver@~7.7.3": "7.8.6",
+    "tar": "8.2.1"
   },
   "build": {
     "appId": "app.courtside.desktop",

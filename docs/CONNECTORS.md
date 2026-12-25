@@ -56,9 +56,9 @@ Only `team` and `player` are required. An optional `player_id` column takes ESPN
 }
 ```
 
-**Full snapshot.** A `LeagueSnapshot` JSON (same schema the server stores) is loaded as-is, for offline use.
+**Full snapshot.** A `LeagueSnapshot` JSON (same schema the server stores) is loaded as-is, for offline use. Files can be up to 8 MB.
 
-Names are matched to ESPN's player pool after accent, punctuation and suffix normalisation ("Luka Dončić" = "luka doncic", "Jaren Jackson Jr." = "jaren jackson"). Unmatched names are listed in the league feed. Stats, injuries and the schedule refresh from ESPN's public data on every sync. Rosters change only when you re-import or, for scoring, edit settings in the app.
+Names are matched to ESPN's player pool after accent, punctuation and suffix normalisation ("Luka Dončić" = "luka doncic", "Jaren Jackson Jr." = "jaren jackson"). Unmatched names are listed in the league feed, and so is a player listed on two teams, who stays on the first. Stats, injuries and the schedule refresh from ESPN's public data on every sync. Rosters change only when you re-import or, for scoring, edit settings in the app.
 
 ## Flaim
 

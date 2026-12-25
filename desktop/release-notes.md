@@ -1,9 +1,21 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.4.0
+## What's new in 7.4.1
+
+- **The Windows installer no longer vanishes on the first try.** On some computers it closed by itself a second or two after starting, before installing anything. In our tests that hit 12 of 80 first installs of 7.4.0, and none of 160 with the fix. Updates from inside the app weren't affected.
+- **Windows can tell what Courtside is.** The engine that runs behind the app had no name, version or publisher in Windows, which can make virus scanners suspicious. Now it has all three, and Microsoft Defender scans every new version before it's released.
+- **Points per week hold up at the end of the season.** On the last day of the regular season and in the playoffs, Rankings, Overview and the Team page counted a nearly finished week as a full one, so a 1,300-point team could show 890, and far less by the last day of the final.
+- **Category trades: the 80% range fits the stated chance.** The range was too narrow, most of all in the playoffs, and could sit entirely below zero beside a 26% chance that the trade helps. A pickup's gain "a week" now means the same as a trade's.
+- **Leagues where every category counts as a win:** the week that just ended no longer drops out of the projected standings until ESPN posts it. In midseason that moved playoff odds by up to 16 points for a few hours, and after the last week it could show the wrong team in the playoffs.
+- **Leagues that score offensive and defensive rebounds** now count rebounds in xFP/G and luck.
+- **Stat lines add up.** The points by stat in a trade now match the trade's total, and a team's match its players' points.
+- **Security updates.** Courtside now runs on current versions of Electron, its updater and the packages that handle logins and web pages. That closes known security holes. The download is about 40 MB bigger on Windows and 20 MB bigger on a Mac. You stay signed in, and your ESPN connection is kept.
+- **Smaller fixes:** the final keeps its score and its winner on the Overview after the season, even when a tiebreak decided it. A teammate's finished game no longer counts as one he'll miss. A suspension ends on its date. On a phone, the Players list shows its numbers without scrolling sideways. In a small or zoomed-in window, the theme button stays clear of Windows' own buttons. Imported files can be up to 8 MB, and a player listed on two teams stays on the first one, with a note in the league's activity.
+
+## In 7.4.0
 
 - **Projections account for who is out.** When a teammate sits, his minutes now go mostly to players at his position, and more to small roles than to big ones. Over 57,705 real games, players with 20 to 30% of their team missing had scored 8% more than the old projection said. Now the gap is under 1%.
-- **Injured players come back gradually.** ESPN's return date is the first day a player might be back, and Courtside used to count him as back that day. In real injury reports since January 2024, players listed Out played the first game after that date 22% of the time and the fifth 42%. Now his chance of being back grows game by game, in his projection, your matchup odds and every trade.
+- **Injured players come back gradually.** ESPN's return date is the first day a player might be back, and Courtside used to count him as back that day. In real injury reports since January 2024, players listed Out played the first game after that date 21% of the time and the fifth 41%. Now his chance of being back grows game by game, in his projection, your matchup odds and every trade.
 - **The 15-game rule is gone.** After 15 games Courtside used to ignore a player's preseason projection. Tested on three real seasons, that made projections worse, right after game 15 most of all. The preseason projection now fades game by game and never drops out.
 - **Streamers don't move your season.** A pickup you make for this week counts for this week, so he moves this week's odds, and your rank and playoff odds with them. From the next matchup on, his spot counts as a typical waiver pickup, unless he's better than one. An ordinary streamer leaves your rest-of-season outlook alone.
 - **Trades give odds, not just a verdict.** Each side gets one of seven grades, from strong win to strong loss, with the chance the trade helps and a likely range. A small difference is called a fair trade. On 27 made-up points leagues replayed with real games, trades graded a strong win helped 88% of the time and moderate wins 79%.
@@ -313,7 +325,7 @@ Start Courtside from the Start menu or the desktop shortcut. To remove it, use *
 
 ## Install on a Mac (Apple Silicon: M1 or newer)
 
-The Mac app isn't signed with a paid Apple developer certificate, so macOS makes you approve it once. These steps are written for macOS Sequoia (15) and later; older versions work the same way.
+The Mac app isn't signed with a paid Apple developer certificate, so macOS makes you approve it once. Courtside needs macOS Sonoma (14) or newer. These steps are written for macOS Sequoia (15) and later.
 
 ### 1. Download and unzip
 

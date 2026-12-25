@@ -22,6 +22,7 @@ from ..deps import Membership, current_user, is_league_admin, membership, owner_
 from ..orm import Activity, Invite, League, LeagueMember, Snapshot, User
 from ..realtime import hub
 from ..schemas import (
+    MAX_CODE,
     ClaimTeam,
     EspnConfig,
     InviteCreate,
@@ -38,7 +39,7 @@ from ..services.analysis import invalidate, latest_snapshot_row, pack_snapshot, 
 from ..services.sync import claimed_by_another, retry_at, run_sync
 
 router = APIRouter(prefix="/api", tags=["leagues"])
-MAX_UPLOAD = 2 * 1024 * 1024
+MAX_UPLOAD = 8 * 1024 * 1024  # a full snapshot is about 3 MB
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -172,7 +173,7 @@ async def import_league(file: UploadFile = File(...), name: str = Form("Imported
                         user: User = Depends(current_user), db: Session = Depends(get_db)):
     content = await file.read(MAX_UPLOAD + 1)
     if len(content) > MAX_UPLOAD:
-        raise HTTPException(413, "File too large (2 MB max)")
+        raise HTTPException(413, "File too large (8 MB max)")
     try:
         spec = parse_upload(file.filename or "upload", content)
     except ConnectorError as exc:
@@ -486,7 +487,10 @@ def share_code(body: ShareCodeIn, m: Membership = Depends(owner_membership), db:
         shared.team_count, shared.seed = int(cfg.get("team_count", 10)), int(cfg.get("seed", 7))
     else:
         shared.spec = cfg.get("spec", {})
-    return {"code": _pack_code(shared), "includes_login": bool(cfg.get("espn_s2"))}
+    code = _pack_code(shared)
+    if len(code) > MAX_CODE:  # a whole league exported with its box scores
+        raise HTTPException(400, "This league is too big for a code. Send the file you imported instead.")
+    return {"code": code, "includes_login": bool(cfg.get("espn_s2"))}
 
 
 @router.post("/join-code", status_code=201)

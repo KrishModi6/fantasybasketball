@@ -37,6 +37,8 @@ import joblib
 import lightgbm as lgb
 import numpy as np
 
+from .baseline import split_rebounds
+from .boxscore import OREB_SHARE
 from .history import CACHE_DIR, DATA_DIR, HISTORY_DIR
 from .models import Player, ScoringSettings, TrackingLine
 
@@ -217,11 +219,13 @@ def calibrate_lines(lines: dict[int, TrackingLine]) -> dict[int, TrackingLine]:
     return lines
 
 
-def xfp_per_game(line: TrackingLine, scoring: ScoringSettings) -> tuple[float, float]:
-    """(actual, expected) fantasy points per game over the games the line covers."""
+def xfp_per_game(line: TrackingLine, scoring: ScoringSettings, oreb: float = OREB_SHARE) -> tuple[float, float]:
+    """(actual, expected) fantasy points per game over the games the line covers. NBA.com's line has rebounds in one
+    number; ``oreb`` is the share of his that are offensive, for a league that scores the two kinds."""
     if not line.gp:
         return 0.0, 0.0
-    return scoring.fantasy_points(line.actual) / line.gp, scoring.fantasy_points(line.expected) / line.gp
+    actual, expected = (scoring.fantasy_points(split_rebounds(dict(x), oreb)) for x in (line.actual, line.expected))
+    return actual / line.gp, expected / line.gp
 
 
 # ---- trained bundle ----------------------------------------------------------

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
@@ -47,9 +47,9 @@ class LeagueUpdate(BaseModel):
 
 class ScoringUpdate(BaseModel):
     kind: Literal["points", "categories"] = "points"
-    points: dict[str, float] = Field(default_factory=dict)
+    points: dict[str, Annotated[float, Field(ge=-1000, le=1000, allow_inf_nan=False)]] = Field(default_factory=dict)
     categories: list[str] = Field(default_factory=list)
-    roster_slots: dict[str, int] | None = None
+    roster_slots: dict[str, Annotated[int, Field(ge=0, le=50)]] | None = None
 
 
 class InviteCreate(BaseModel):
@@ -61,8 +61,11 @@ class ShareCodeIn(BaseModel):
     team_id: int | None = None  # the team whoever joins with this code will manage; None lets them pick
 
 
+MAX_CODE = 65_536  # characters in a league code
+
+
 class JoinCodeIn(BaseModel):
-    code: str = Field(min_length=8, max_length=65_536)
+    code: str = Field(min_length=8, max_length=MAX_CODE)
 
 
 class SharedLeague(BaseModel):
