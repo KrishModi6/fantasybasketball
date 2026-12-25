@@ -48,20 +48,22 @@ The desktop releases use the proxy, so friends who install the app never see or 
 A Worker plus a D1 database, built like the quizpilot-cache service:
 
 - `POST /v1/responses` checks the app's client token (`Authorization: Bearer`, compared in constant time), refuses browser requests (any `Origin` header), validates the body down to the exact shapes the agent sends, reserves a slot, then forwards to OpenAI with the server-side key.
-- Admission and the counters run in one D1 batch, so they hold across Worker instances: concurrent calls, calls per minute, calls per day for everyone, and calls per day per device. Over-limit requests get a 429 with a plain message and `Retry-After`.
+- Admission and the counters run in one D1 batch, so they hold across Worker instances: concurrent calls, calls per minute, calls per day and per month for everyone, and calls per day per device and per internet connection. Over-limit requests get a 429 with a plain message and `Retry-After`.
 - `GET /health` reports whether the key and token are configured. An hourly cron clears expired counters.
 
 The limits count model calls, not questions; one question usually takes 2 to 4 calls (at most 7). Defaults are in `wrangler.toml`:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DEVICE_DAILY_LIMIT` | 450 | Calls per computer per day (about 110-220 questions). Days roll over at 7 PM Eastern in winter and 8 PM in summer |
-| `DAILY_LIMIT` | 6000 | Calls per day across everyone |
+| `DEVICE_DAILY_LIMIT` | 150 | Calls per computer per day (about 40-75 questions). Days roll over at 7 PM Eastern in winter and 8 PM in summer |
+| `NETWORK_DAILY_LIMIT` | 300 | Calls per internet connection per day, whatever device ids they come with |
+| `DAILY_LIMIT` | 1500 | Calls per day across everyone, about $1.30 at the prices in [AWS.md](AWS.md#2-amazon-bedrock-for-the-ai-analyst-evaluated-staying-on-openai) |
+| `MONTHLY_LIMIT` | 15000 | Calls per calendar month (UTC) across everyone, about $13 |
 | `PER_MINUTE_LIMIT` | 120 | Calls per minute across everyone |
 | `MAX_CONCURRENCY` | 12 | Calls in flight at once |
 | `MAX_OUTPUT_TOKENS` | 3000 | Cap per model call |
 
-The client token ships inside every release, so treat it as an app identifier rather than a secret: anyone who unpacks the app can read it. The limits above are what bound your OpenAI spend. To cut off old builds, change `CLIENT_TOKEN` and publish a new release.
+The client token ships inside every release, so treat it as an app identifier rather than a secret: anyone who unpacks the app can read it. The limits above are what bound your OpenAI spend. A device id is whatever the caller sends, so somebody with the token can make up new ones; the limit per internet connection is what slows them down, and the monthly one bounds the bill. The Worker never stores an address: it keeps a salted hash that changes every day and is deleted when the day is over. Somebody who runs into a limit can add their own OpenAI key in the Assistant's settings. As a last line of defense, set a monthly budget for the key's project on OpenAI's own site too. New limits apply once the Worker is deployed (`npx wrangler@4 deploy`), to every installed version at once. To cut off old builds, change `CLIENT_TOKEN` and publish a new release.
 
 ## Set up
 

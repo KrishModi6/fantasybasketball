@@ -2,8 +2,10 @@
 //
 // The desktop app runs the projection engine and the assistant's tools locally; only the
 // model call comes here. The client token is baked into release builds, so it identifies
-// the app, not a person. The per-device, per-minute, per-day and concurrency limits in D1
-// are what actually cap spend.
+// the app, not a person. The limits in D1 are what actually cap spend: per device, per network,
+// per minute, per day, per month and at once. A device id is whatever the caller sends, so on its own
+// it stops nobody who unpacks the app: a new id is a new allowance. The network limit is what does,
+// and the monthly one bounds the bill whatever happens.
 //
 // It also carries a league admin's trade rulings between desktop apps, since each app has its own database.
 // Any copy can read a league's rulings. Writing takes the key only the admin's copy holds: the first copy to
@@ -36,8 +38,10 @@ export function limits(env) {
   return {
     concurrency: limit(env.MAX_CONCURRENCY, 12),
     perMinute: limit(env.PER_MINUTE_LIMIT, 120),
-    perDay: limit(env.DAILY_LIMIT, 6000),
-    perDeviceDay: limit(env.DEVICE_DAILY_LIMIT, 450),
+    perDay: limit(env.DAILY_LIMIT, 1500),
+    perMonth: limit(env.MONTHLY_LIMIT, 15000),
+    perDeviceDay: limit(env.DEVICE_DAILY_LIMIT, 150),
+    perNetworkDay: limit(env.NETWORK_DAILY_LIMIT, 300),
     maxOutputTokens: limit(env.MAX_OUTPUT_TOKENS, 3000),
   };
 }
@@ -45,6 +49,19 @@ export function limits(env) {
 // The budgets roll over at midnight UTC, but people read the limit messages in Eastern.
 export const inEastern = ms =>
   `${new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' })} Eastern`;
+const dayInEastern = ms => new Date(ms).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'long', day: 'numeric' });
+const OWN_KEY = 'To keep going now, add your own OpenAI key in the Assistant\'s settings.';
+
+// Who is calling, as far as Cloudflare can tell: the IPv4 address, or an IPv6 address's /64, which is one
+// home's worth. Only a hash that changes every day is stored, and it's deleted when the day is over.
+export function networkOf(ip) {
+  if (!ip) return 'unknown';
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [], right = tail ? tail.split(':') : [];
+  const groups = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return groups.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':');
+}
 
 async function matchesToken(header, expected) {
   if (!header?.startsWith('Bearer ') || header.length > 1024) return false;
@@ -96,35 +113,43 @@ export function validateRequest(body) {
 }
 
 // Admission and counters share one D1 transaction, so limits hold across Worker instances.
-export async function reserveModel(db, env, deviceId, now = Date.now()) {
+export async function reserveModel(db, env, deviceId, ip = '', now = Date.now()) {
   const l = limits(env);
   const id = crypto.randomUUID();
   const dayNumber = Math.floor(now / 86_400_000);
   const day = `day:${dayNumber}`, minute = `minute:${Math.floor(now / 60_000)}`, device = `device:${deviceId}:${dayNumber}`;
   const dayEnd = (dayNumber + 1) * 86_400_000, minuteEnd = (Math.floor(now / 60_000) + 1) * 60_000;
+  const at = new Date(now);
+  const month = `month:${at.toISOString().slice(0, 7)}`, monthEnd = Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1);
+  // CLIENT_TOKEN salts the hash; without it, all four billion IPv4 addresses could be tried against a stored one.
+  const network = `network:${(await sha256Hex(`${env.CLIENT_TOKEN}|${dayNumber}|${networkOf(ip)}`)).slice(0, 32)}:${dayNumber}`;
+  const caps = [[month, monthEnd, l.perMonth], [day, dayEnd, l.perDay], [minute, minuteEnd, l.perMinute],
+    [device, dayEnd, l.perDeviceDay], [network, dayEnd, l.perNetworkDay]];
   const sql = (query, ...args) => db.prepare(query).bind(...args);
   const result = await db.batch([
     sql('DELETE FROM model_jobs WHERE expires_at <= ?', now),
     sql('DELETE FROM model_budget WHERE expires_at <= ?', now),
     sql(`INSERT INTO model_jobs(id, expires_at) SELECT ?, ? WHERE
-      (SELECT COUNT(*) FROM model_jobs) < ? AND
-      COALESCE((SELECT calls FROM model_budget WHERE bucket = ?), 0) < ? AND
-      COALESCE((SELECT calls FROM model_budget WHERE bucket = ?), 0) < ? AND
-      COALESCE((SELECT calls FROM model_budget WHERE bucket = ?), 0) < ? RETURNING id`,
-      id, now + JOB_TTL_MS, l.concurrency, day, l.perDay, minute, l.perMinute, device, l.perDeviceDay),
-    ...[[day, dayEnd], [minute, minuteEnd], [device, dayEnd]].map(([bucket, expiry]) =>
+      (SELECT COUNT(*) FROM model_jobs) < ?${' AND COALESCE((SELECT calls FROM model_budget WHERE bucket = ?), 0) < ?'.repeat(caps.length)}
+      RETURNING id`, id, now + JOB_TTL_MS, l.concurrency, ...caps.flatMap(([bucket, , cap]) => [bucket, cap])),
+    ...caps.map(([bucket, expiry]) =>
       sql(`INSERT INTO model_budget(bucket, calls, expires_at) SELECT ?, 1, ? WHERE EXISTS (SELECT 1 FROM model_jobs WHERE id = ?)
         ON CONFLICT(bucket) DO UPDATE SET calls = calls + 1`, bucket, expiry, id)),
-    sql('SELECT bucket, calls FROM model_budget WHERE bucket IN (?, ?, ?)', day, minute, device),
+    sql(`SELECT bucket, calls FROM model_budget WHERE bucket IN (${caps.map(() => '?').join(', ')})`, ...caps.map(c => c[0])),
   ]);
   const used = Object.fromEntries(result.at(-1).results.map(r => [r.bucket, r.calls]));
   const quota = { device_used: used[device] ?? 0, device_limit: l.perDeviceDay, resets_at: new Date(dayEnd).toISOString() };
   if (result[2].results.length) return { job: id, quota };
+  if ((used[month] ?? 0) >= l.perMonth)
+    throw new HttpError(429, `Courtside's shared AI budget for this month is used up. It resets on ${dayInEastern(monthEnd)} at ${inEastern(monthEnd)}. ${OWN_KEY}`,
+      Math.ceil((monthEnd - now) / 1000));
   const untilMidnight = Math.ceil((dayEnd - now) / 1000);
   if ((used[device] ?? 0) >= l.perDeviceDay)
-    throw new HttpError(429, `This computer has used today's ${l.perDeviceDay} AI calls. The allowance resets at ${inEastern(dayEnd)}.`, untilMidnight);
+    throw new HttpError(429, `This computer has used today's ${l.perDeviceDay} AI calls. The allowance resets at ${inEastern(dayEnd)}. ${OWN_KEY}`, untilMidnight);
+  if ((used[network] ?? 0) >= l.perNetworkDay)
+    throw new HttpError(429, `Your internet connection has used today's ${l.perNetworkDay} AI calls. The allowance resets at ${inEastern(dayEnd)}. ${OWN_KEY}`, untilMidnight);
   if ((used[day] ?? 0) >= l.perDay)
-    throw new HttpError(429, `Courtside's shared AI budget for today is used up. It resets at ${inEastern(dayEnd)}.`, untilMidnight);
+    throw new HttpError(429, `Courtside's shared AI budget for today is used up. It resets at ${inEastern(dayEnd)}. ${OWN_KEY}`, untilMidnight);
   throw new HttpError(429, 'The AI assistant is busy right now. Try again in a minute.', 30);
 }
 
@@ -308,7 +333,7 @@ export default {
       if (!DEVICE_ID.test(deviceId)) return send(400, { error: 'Missing device id.' });
       if (!env.OPENAI_API_KEY) return send(503, { error: 'The AI service owner still needs to add the OpenAI key.' });
       const body = validateRequest(await readJSON(request, MAX_BODY_BYTES));
-      const { job, quota } = await reserveModel(env.DB, env, deviceId.toLowerCase());
+      const { job, quota } = await reserveModel(env.DB, env, deviceId.toLowerCase(), request.headers.get('cf-connecting-ip') ?? '');
       try {
         const result = await callOpenAI(env, body, limits(env).maxOutputTokens, request.signal);
         return send(200, { ...result, quota });
