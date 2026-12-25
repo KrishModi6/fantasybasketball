@@ -129,7 +129,7 @@ jobs:
       - name: Install Courtside ${{ matrix.from }}
         run: |
           gh release download "v$env:FROM" --repo $env:GITHUB_REPOSITORY --pattern "Courtside-Setup-$env:FROM.exe" --dir $env:RUNNER_TEMP
-          # The installer now and then crashes on a fresh runner (exit -1073741819, an access violation): retry once.
+          # Installers up to 7.4.0 crash in about 1 in 7 first installs (exit -1073741819), so try them twice.
           foreach ($try in 1..2) {
             $p = Start-Process "$env:RUNNER_TEMP\Courtside-Setup-$env:FROM.exe" -ArgumentList "/S" -Wait -PassThru
             if ($p.ExitCode -eq 0) { break }

@@ -17,7 +17,7 @@ It reads your league's scoring, rosters, schedule and playoff bracket from ESPN,
 
 No account, no ESPN login and no fantasy team needed.
 
-1. **[Download the latest release](https://github.com/KrishModi6/fantasybasketball/releases/latest)** (about 150 MB): the `.exe` for Windows, or the `.zip` for a Mac with an M1 chip or newer.
+1. **[Download the latest release](https://github.com/KrishModi6/fantasybasketball/releases/latest)** (about 180 MB): the `.exe` for Windows, or the `.zip` for a Mac with an M1 chip or newer.
 2. Open it, choose **Demo league**, and press **Create demo league**.
 3. Open **Trades**, choose two teams, tick a player on each and press **Evaluate trade**.
 
