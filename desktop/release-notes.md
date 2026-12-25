@@ -9,6 +9,7 @@ Courtside runs on your computer: projections, power rankings, matchup simulation
 - **Leagues where every category counts as a win:** the week that just ended no longer drops out of the projected standings until ESPN posts it. In midseason that moved playoff odds by up to 16 points for a few hours, and after the last week it could show the wrong team in the playoffs.
 - **Leagues that score offensive and defensive rebounds** now count rebounds in xFP/G and luck.
 - **Stat lines add up.** The points by stat in a trade now match the trade's total, and a team's match its players' points.
+- **Security updates.** Courtside now runs on current versions of Electron, its updater and the packages that handle logins and web pages. That closes known security holes. The download is about 40 MB bigger on Windows and 20 MB bigger on a Mac. You stay signed in, and your ESPN connection is kept.
 - **Smaller fixes:** the final keeps its score and its winner on the Overview after the season, even when a tiebreak decided it. A teammate's finished game no longer counts as one he'll miss. A suspension ends on its date. On a phone, the Players list shows its numbers without scrolling sideways. In a small or zoomed-in window, the theme button stays clear of Windows' own buttons. Imported files can be up to 8 MB, and a player listed on two teams stays on the first one, with a note in the league's activity.
 
 ## In 7.4.0
