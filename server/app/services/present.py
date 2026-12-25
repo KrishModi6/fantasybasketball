@@ -39,6 +39,9 @@ def player_rows(a: LeagueAnalysis, ids: list[str] | None = None) -> list[dict]:
         p = a.snapshot.players[pid]
         v = values[pid]
         pg = pr.per_game
+        play, form = ctx.p_play(pid), ctx.form(pid)
+        week_games = sum(play.get(d, 0.0) for d in next7)
+        week_fp = pr.fp_pg * sum(play.get(d, 0.0) * form.get(d, 1.0) for d in next7)
         # Today's game so far (live during games; ESPN only logs a game once the player is on the floor).
         game = next((g for g in p.recent_games if g.season == season and g.period == today), None)
         row = {
@@ -54,13 +57,16 @@ def player_rows(a: LeagueAnalysis, ids: list[str] | None = None) -> list[dict]:
             "today_fp": _r(a.engine.fp_scoring.fantasy_points(game.stats), 1) if game else None,
             "today_min": _r(game.minutes, 0) if game else None,
             "games_played": pr.games_played, "mpg": _r(pr.mpg, 1), "availability": _r(pr.availability, 3),
-            "games_out": _r(pr.games_out, 1), "ros_games": _r(v["ros_games"], 1),
+            "games_out": _r(pr.games_out, 1), "games_lost": _r(pr.games_lost, 1), "ros_games": _r(v["ros_games"], 1),
             "ros_value": _r(v["ros_value"], 0), "vorp": _r(v["vorp"], 0), "value_pg": _r(v["value_pg"]),
             "rank": rank[pid], "games_next7": _r(ctx.expected_games(pid, next7), 1),
             "per_game": {k: _r(pg.get(k, 0.0)) for k in BOX},
             "fg_pct": _pct(pg.get("FGM", 0), pg.get("FGA", 0)), "ft_pct": _pct(pg.get("FTM", 0), pg.get("FTA", 0)),
             "flags": pr.flags,
             "teammates": _teammates(a, pid, next7),
+            # His next 7 days with everyone's injuries counted: his own, and the teammates out or back.
+            "week_fp_pg": _r(week_fp / week_games) if week_games > 0 else None,
+            "week_fp": _r(week_fp, 1),
         }
         if ctx.cat_valuer:
             row["gscores"] = {k: _r(x) for k, x in ctx.cat_valuer.gscores(pid).items()}
@@ -178,7 +184,7 @@ def weekly_points(a: LeagueAnalysis) -> dict:
     """
     ctx = a.ctx
     s = a.snapshot
-    mm = MatchupModel(ctx, a.windows)
+    mm = MatchupModel(ctx, a.season)
     reg = s.settings.regular_season_matchups
     remaining = ctx.remaining_mps()
     played = sorted({m.matchup_period for m in s.matchups
@@ -231,7 +237,7 @@ def weekly_points(a: LeagueAnalysis) -> dict:
 def team_detail(a: LeagueAnalysis, team_id: int) -> dict:
     ctx = a.ctx
     t = a.snapshot.team(team_id)
-    res = a.windows[team_id]
+    res, season = a.windows[team_id], a.season[team_id]
     weeks = max(1.0, len(ctx.days) / 7)
     slots = {e.player_id: e.slot for e in t.roster}
     rows = player_rows(a, [e.player_id for e in t.roster])
@@ -243,7 +249,7 @@ def team_detail(a: LeagueAnalysis, team_id: int) -> dict:
     st = next((s for s in a.strength() if s.team_id == team_id), None)
     upcoming = []
     for mp in ctx.remaining_mps()[:6]:
-        m, v = res.by_mp.get(mp, [0.0, 0.0])
+        m, v = season.by_mp.get(mp, [0.0, 0.0])
         days = ctx.s.settings.matchup_periods.get(mp, [])
         d0 = ctx.s.schedule.period_dates.get(days[0]) if days else None
         d1 = ctx.s.schedule.period_dates.get(days[-1]) if days else None
@@ -259,6 +265,6 @@ def team_detail(a: LeagueAnalysis, team_id: int) -> dict:
         "roster": sorted(rows, key=lambda r: -(r["pts_per_week"] or 0)),
         "strength": st.to_dict() if st else None,
         "upcoming": upcoming,
-        "ros_total": _r(res.mean, 0),
+        "ros_total": _r(season.mean, 0),
         "weeks_remaining": _r(weeks, 2),
     }

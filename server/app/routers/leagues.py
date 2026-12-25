@@ -35,7 +35,7 @@ from ..schemas import (
 )
 from ..security import decrypt_json, encrypt_json, invite_code
 from ..services.analysis import invalidate, latest_snapshot_row, pack_snapshot, unpack_snapshot
-from ..services.sync import retry_at, run_sync
+from ..services.sync import claimed_by_another, retry_at, run_sync
 
 router = APIRouter(prefix="/api", tags=["leagues"])
 MAX_UPLOAD = 2 * 1024 * 1024
@@ -66,6 +66,7 @@ def league_out(db: Session, lg: League, me: LeagueMember | None = None) -> dict:
             "playoff_round_weeks": st.playoff_round_weeks,
             "acquisition_limit_per_matchup": st.acquisition_limit_per_matchup,
             "trade_deadline": st.trade_deadline.isoformat() if st.trade_deadline else None,
+            "unsupported": st.unsupported,  # what the league scores that the numbers leave out, in words
             "lineup_lock": st.lineup_lock, "current_matchup_period": snap.current_matchup_period,
             "current_period": snap.current_period,
             "today": (snap.schedule.period_dates.get(snap.current_period).isoformat()
@@ -241,12 +242,17 @@ def update_scoring(body: ScoringUpdate, m: Membership = Depends(owner_membership
     if body.roster_slots:
         snap.settings.roster_slots = {k: int(v) for k, v in body.roster_slots.items() if int(v) > 0}
     db.add(Snapshot(league_id=m.league.id, source=snap.source, data=pack_snapshot(snap)))
+    cfg = decrypt_json(m.league.connector_config)
     if m.league.source == "file":
-        cfg = decrypt_json(m.league.connector_config)
         cfg.setdefault("spec", {})["scoring"] = snap.settings.scoring.model_dump()
         if body.roster_slots:
             cfg["spec"]["roster_slots"] = snap.settings.roster_slots
-        m.league.connector_config = encrypt_json(cfg)
+    else:  # the source sends its own settings with every refresh: keep these over them
+        kept = {"scoring": snap.settings.scoring.model_dump()}
+        if body.roster_slots or "roster_slots" in cfg.get("settings", {}):
+            kept["roster_slots"] = snap.settings.roster_slots
+        cfg["settings"] = kept
+    m.league.connector_config = encrypt_json(cfg)
     db.add(Activity(league_id=m.league.id, kind="settings", message=f"{m.user.display_name} updated scoring settings"))
     db.commit()
     invalidate(m.league.id)
@@ -281,6 +287,11 @@ def sync_now(background: BackgroundTasks, auto: bool = False, m: Membership = De
 # ---- members & invites ---------------------------------------------------------
 
 
+def _is_team(db: Session, league_id: str, team_id: int) -> bool:
+    row = latest_snapshot_row(db, league_id)
+    return row is not None and team_id in {t.id for t in unpack_snapshot(row.data).teams}
+
+
 @router.get("/leagues/{league_id}/members")
 def members(m: Membership = Depends(membership)):
     return [{"user_id": x.user_id, "display_name": x.user.display_name, "role": x.role, "team_id": x.team_id,
@@ -290,14 +301,10 @@ def members(m: Membership = Depends(membership)):
 @router.post("/leagues/{league_id}/members/me/team")
 def claim_team(body: ClaimTeam, m: Membership = Depends(membership), db: Session = Depends(get_db)):
     if body.team_id is not None:
-        taken = db.scalar(select(LeagueMember).where(LeagueMember.league_id == m.league.id,
-                                                     LeagueMember.team_id == body.team_id,
-                                                     LeagueMember.user_id != m.user.id))
-        if taken:
-            raise HTTPException(409, "Another member already manages that team")
-        row = latest_snapshot_row(db, m.league.id)
-        if row is None or body.team_id not in {t.id for t in unpack_snapshot(row.data).teams}:
+        if not _is_team(db, m.league.id, body.team_id):
             raise HTTPException(404, "No such team in this league")
+        if claimed_by_another(db, m.league.id, body.team_id, m.user.id):
+            raise HTTPException(409, "Another member already manages that team")
     m.member.team_id = body.team_id
     db.add(Activity(league_id=m.league.id, kind="member",
                     message=f"{m.user.display_name} {'claimed a team' if body.team_id else 'released their team'}",
@@ -315,11 +322,11 @@ def update_member(user_id: str, body: MemberUpdate, m: Membership = Depends(owne
     if target is None:
         raise HTTPException(404, "Member not found")
     if body.team_id is not None:
-        clash = db.scalar(select(LeagueMember).where(LeagueMember.league_id == m.league.id,
-                                                     LeagueMember.team_id == body.team_id,
-                                                     LeagueMember.user_id != user_id))
-        if clash:
+        if not _is_team(db, m.league.id, body.team_id):
+            raise HTTPException(404, "No such team in this league")
+        if clash := claimed_by_another(db, m.league.id, body.team_id, user_id):
             clash.team_id = None
+    if "team_id" in body.model_fields_set:  # None takes their team away; leaving it out changes nothing
         target.team_id = body.team_id
     if body.role:
         if user_id == m.league.owner_id and body.role != "owner":
@@ -411,11 +418,9 @@ def accept_invite(code: str, body: ClaimTeam | None = None, user: User = Depends
                                                     LeagueMember.user_id == user.id))
     if existing is None:
         member = LeagueMember(league_id=inv.league_id, user_id=user.id, role="member")
-        if body and body.team_id is not None:
-            taken = db.scalar(select(LeagueMember).where(LeagueMember.league_id == inv.league_id,
-                                                         LeagueMember.team_id == body.team_id))
-            if not taken:
-                member.team_id = body.team_id
+        if body and body.team_id is not None and _is_team(db, inv.league_id, body.team_id) and not claimed_by_another(
+                db, inv.league_id, body.team_id, user.id):
+            member.team_id = body.team_id
         db.add(member)
         inv.uses += 1
         db.add(Activity(league_id=inv.league_id, kind="member", message=f"{user.display_name} joined the league"))
@@ -516,7 +521,8 @@ def join_with_code(body: JoinCodeIn, user: User = Depends(current_user), db: Ses
         lg = _create(db, user, shared.name, shared.season, shared.source, cfg, message="joined with an invite code")
         _first_sync(db, lg, "joined", keep_on_error=shared.source == "demo")
         me = db.scalar(select(LeagueMember).where(LeagueMember.league_id == lg.id, LeagueMember.user_id == user.id))
-    if shared.team_id is not None and me.team_id is None and shared.team_id in _team_ids(db, lg.id):
+    if (shared.team_id is not None and me.team_id is None and shared.team_id in _team_ids(db, lg.id)
+            and not claimed_by_another(db, lg.id, shared.team_id, user.id)):
         me.team_id = shared.team_id
         db.commit()
     return league_out(db, lg, me)

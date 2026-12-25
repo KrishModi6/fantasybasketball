@@ -2,12 +2,12 @@ import { useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { RangeBar } from "../components/charts";
 import { useLeagueCtx } from "../components/Layout";
-import { Delta, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, Meter, PageHead, Panel, PlayerName, SubTabs, Tag, Term, ariaSort, sortArrow, useSort } from "../components/ui";
-import { fmt0, fmt1, ordinal, pct, projRecord, projRecordNote, record, shortDate } from "../lib/format";
+import { Delta, DropName, Empty, ErrorBox, Kpi, Kpis, LoadingBlock, Meter, PageHead, Panel, PlayerName, SubTabs, Tag, Term, ariaSort, sortArrow, useSort } from "../components/ui";
+import { count, fmt0, fmt1, ordinal, outNote, pct, projRecord, projRecordNote, record, shortDate, signed } from "../lib/format";
 import { GLOSSARY, type TermKey } from "../lib/glossary";
 import { useClaimTeam, useLineup, useTeam, useTeamReport } from "../lib/queries";
 import { useToast } from "../lib/toast";
-import type { TeamDetail } from "../lib/types";
+import type { StreamPlan, TeamDetail, TeamReport } from "../lib/types";
 
 type Tab = "roster" | "lineup" | "improve" | "schedule";
 
@@ -83,12 +83,12 @@ export default function TeamPage() {
       {data && (
         <>
           <Kpis label="Team summary">
-            <Kpi k="Record" v={record(data.record.wins, data.record.losses, data.record.ties)} s={`${fmt0(data.record.points_for)} points for`} />
+            <Kpi k="Record" v={record(data.record.wins, data.record.losses, data.record.ties)} s={isPoints ? `${fmt0(data.record.points_for)} points for` : undefined} />
             <Kpi k={<Term t="power">Power rank</Term>} v={st ? `${st.rank} / ${teams.length}` : "–"} s={st ? <>{ordinal(st.ros_rank)} for the <Term t="power_ros">rest of season</Term></> : undefined} />
             {isPoints && <Kpi k={<Term t="pts_wk_team">Points per week</Term>} v={fmt0(st?.ppw)} s={st ? <><Delta value={st.ppw_vs_avg} digits={0} /> <Term t="vs_avg">vs average</Term></> : undefined} />}
             <Kpi k={<Term t="proj_record">Projected record</Term>} v={st ? projRecord(st) : "–"} s={st ? projRecordNote(st) : undefined} />
             <Kpi k={<><Term t="playoffs" /> / <Term t="title">title</Term></>} v={st ? `${pct(st.playoff_odds)} / ${pct(st.title_odds)}` : "–"} />
-            <Kpi k={<Term t="ros">Rest of season</Term>} v={fmt0(data.ros_total)} s={`points over ${fmt1(data.weeks_remaining)} weeks`} />
+            {isPoints && <Kpi k={<Term t="ros">Rest of season</Term>} v={fmt0(data.ros_total)} s={`points over ${fmt1(data.weeks_remaining)} weeks`} />}
           </Kpis>
           <div className="stack" style={{ gap: 0 }}>
             <SubTabs label="Team sections" value={tab} onChange={setTab} tabs={[
@@ -127,23 +127,23 @@ function Roster({ team, isPoints }: { team: TeamDetail; isPoints: boolean }) {
     </th>
   );
   return (
-    <Panel flush foot="Starts and points per week come from simulating every remaining day with the optimal lineup, so they account for positions, schedule overlap and injuries. Click a column to sort by it: highest first, then lowest first, then back.">
+    <Panel flush foot={`Starts and ${isPoints ? "points" : "value"} per week come from simulating every remaining day with the optimal lineup, so they account for positions, schedule overlap and injuries. Click a column to sort by it: highest first, then lowest first, then back.`}>
       <div className="table-wrap">
         <table className="data">
           <thead>
             <tr>
               <th>Slot</th><th>Player</th><th className="hide-sm">Team</th><th className="hide-sm">Pos</th>
               {today && th("today", "today")}
-              {th("fp", isPoints ? "fp_pg" : "value_pg")}{th("sd", "fp_sd", "n hide-sm")}{th("season", "season", "n hide-sm")}{th("last10", "last10", "n hide-sm")}
+              {th("fp", isPoints ? "fp_pg" : "value_pg")}{isPoints && th("sd", "fp_sd", "n hide-sm")}{th("season", "season", "n hide-sm")}{th("last10", "last10", "n hide-sm")}
               {th("xfp", "xfp", "n hide-sm", "xFP/G")}{th("luck", "luck", "n hide-sm")}
-              {th("mpg", "mpg")}{th("next7", "next7")}{th("starts", "starts_wk")}{th("pts", "pts_wk_player")}{th("vorp", "over_repl", "n hide-sm")}
+              {th("mpg", "mpg")}{th("next7", "next7")}{th("starts", "starts_wk")}{th("pts", "pts_wk_player", "n", isPoints ? undefined : "Value/wk")}{th("vorp", "over_repl", "n hide-sm")}
             </tr>
           </thead>
           <tbody>
             {sorting.apply(team.roster, value).map((p) => (
               <tr key={p.id}>
                 <td className="muted">{p.slot}</td>
-                <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)} sub={p.games_out > 0 ? `out ~${fmt0(p.games_out)}g` : undefined} /></td>
+                <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)} sub={outNote(p)} /></td>
                 <td className="hide-sm muted">{p.pro_team}</td>
                 <td className="hide-sm muted">{p.positions.join(", ")}</td>
                 {today && (
@@ -152,7 +152,7 @@ function Roster({ team, isPoints }: { team: TeamDetail; isPoints: boolean }) {
                   </td>
                 )}
                 <td className="n strong">{fmt1(isPoints ? p.fp_pg : p.value_pg)}</td>
-                <td className="n hide-sm muted">{fmt0(p.fp_sd)}</td>
+                {isPoints && <td className="n hide-sm muted">{fmt0(p.fp_sd)}</td>}
                 <td className="n hide-sm">{fmt1(p.season_fp_pg)}</td>
                 <td className="n hide-sm">{p.recent_fp_pg != null ? <span>{fmt1(p.recent_fp_pg)} <Delta value={p.recent_fp_pg - p.fp_pg} /></span> : <span className="faint">–</span>}</td>
                 <td className="n hide-sm">{fmt1(p.xfp_pg)}</td>
@@ -229,8 +229,14 @@ function Lineup({ teamId }: { teamId: number }) {
               </div>
             )}
           </Panel>
+          {day.played && day.played.length > 0 && (
+            <Panel title="Already played today"><p className="small">{day.played.map((n) => n.name).join(", ")}</p></Panel>
+          )}
+          {day.out && day.out.length > 0 && (
+            <Panel title="Out"><p className="small">{day.out.map((n) => n.name).join(", ")}</p></Panel>
+          )}
           <Panel title="No game">
-            <p className="small">{day.no_game.map((n) => n.name).join(", ") || "Everyone plays."}</p>
+            <p className="small">{day.no_game.map((n) => n.name).join(", ") || "Everyone's team plays."}</p>
           </Panel>
         </div>
       </div>
@@ -238,29 +244,30 @@ function Lineup({ teamId }: { teamId: number }) {
   );
 }
 
-function Improve({ teamId }: { teamId: number }) {
+export function Improve({ teamId }: { teamId: number }) {
   const { league, openPlayer } = useLeagueCtx();
   const { data, isLoading, error } = useTeamReport(league.id, teamId);
+  const cats = league.settings?.scoring.kind === "categories";
   if (isLoading) return <LoadingBlock rows={8} />;
   if (error) return <ErrorBox error={error} />;
   if (!data) return null;
   return (
     <div className="grid cols-main" style={{ alignItems: "start" }}>
       <div className="stack">
-        <Panel title="Add / drop" flush note="Every candidate is simulated in your lineup for the rest of the season; only real gains are listed.">
+        <Panel title="Add / drop" flush note={`Every candidate is simulated in your lineup for the rest of the season; only real gains are listed.${cats ? " Per week and rest of season are categories won; this week is fantasy points." : ""}`}>
           {data.moves.length === 0 ? <Empty title="No free agent improves this roster" /> : (
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th>Add</th><th>Drop</th><th className="hide-sm">Why</th><th className="n"><Term t="move_wk">Pts/wk</Term></th><th className="n hide-sm"><Term t="this_week" /></th><th className="n"><Term t="move_ros">Rest of season</Term></th></tr></thead>
+                <thead><tr><th>Add</th><th>Drop</th><th className="hide-sm">Why</th><th className="n"><Term t="move_wk">{cats ? "Cats/wk" : "Pts/wk"}</Term></th><th className="n hide-sm"><Term t="this_week" /></th><th className="n"><Term t="move_ros">Rest of season</Term></th></tr></thead>
                 <tbody>
                   {data.moves.map((m) => (
-                    <tr key={m.add + m.drop}>
+                    <tr key={`${m.add}:${m.drop ?? ""}`}>
                       <td><PlayerName name={m.add_name} onOpen={() => openPlayer(m.add)} sub={m.on_waivers ? "waivers" : undefined} /></td>
-                      <td><PlayerName name={m.drop_name} onOpen={() => openPlayer(m.drop)} /></td>
-                      <td className="hide-sm muted">{m.reasons.join(", ")}</td>
-                      <td className="n"><Delta value={m.delta_per_week} /></td>
+                      <td className="wrap"><DropName m={m} onOpen={openPlayer} /></td>
+                      <td className="hide-sm muted wrap">{m.reasons.join(", ")}</td>
+                      <td className="n"><Delta value={m.delta_per_week} digits={cats ? 2 : 1} /></td>
                       <td className="n hide-sm"><Delta value={m.delta_this_week} /></td>
-                      <td className="n"><Delta value={m.delta_ros} digits={0} /></td>
+                      <td className="n"><Delta value={m.delta_ros} digits={cats ? 1 : 0} /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -268,29 +275,9 @@ function Improve({ teamId }: { teamId: number }) {
             </div>
           )}
         </Panel>
-        <Panel title="Streaming this week" flush
-          note={`${data.streaming.days_left} days left in the matchup${data.streaming.acquisition_limit ? `, ${data.streaming.acquisition_limit} adds allowed per matchup` : ""}.`}>
-          {data.streaming.moves.length === 0 ? <Empty title="No streaming gains this week" /> : (
-            <div className="table-wrap">
-              <table className="data">
-                <thead><tr><th>Add</th><th>Drop</th><th className="n">Games</th><th className="n"><Term t="this_week" /></th><th className="n hide-sm"><Term t="ros_cost" /></th></tr></thead>
-                <tbody>
-                  {data.streaming.moves.map((m) => (
-                    <tr key={m.add}>
-                      <td><PlayerName name={m.add_name} onOpen={() => openPlayer(m.add)} sub={m.on_waivers ? "waivers" : undefined} /></td>
-                      <td className="muted">{m.drop_name}</td>
-                      <td className="n">{fmt1(m.games_this_week)}</td>
-                      <td className="n"><Delta value={m.delta_this_week} /></td>
-                      <td className="n hide-sm"><Delta value={-m.ros_cost} digits={0} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
+        <Streaming s={data.streaming} />
       </div>
-      <Panel title="Weak spots" flush note="Ranked by points at stake per week.">
+      <Panel title="Weak spots" flush note="The one costing you the most comes first.">
         {data.weaknesses.length === 0 ? <Empty title="No structural weaknesses found" /> : (
           <div className="table-wrap">
             <table className="data">
@@ -310,6 +297,69 @@ function Improve({ teamId }: { teamId: number }) {
         )}
       </Panel>
     </div>
+  );
+}
+
+/** This week's pickups, one at a time, and the day-by-day plan for one roster spot when that beats them. */
+function Streaming({ s }: { s: TeamReport["streaming"] }) {
+  const { openPlayer } = useLeagueCtx();
+  const adds = s.acquisition_limit == null ? ""
+    : s.adds_left != null ? `, ${s.adds_left} of ${s.acquisition_limit} adds left`
+      : `, ${s.acquisition_limit} adds allowed per matchup`;
+  const none = s.adds_left === 0 ? "No adds left this week" : "No streaming gains this week";
+  return (
+    <>
+      <Panel title={<Term t="streaming">Streaming this week</Term>} flush
+        note={`${count(s.days_left, "day")} left in the matchup${adds}.${s.win_prob != null ? ` ${pct(s.win_prob)} to win with today's roster.` : ""}`}>
+        {s.moves.length === 0 ? <Empty title={none} /> : (
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Add</th><th>Drop</th><th className="n hide-sm">Games</th><th className="n"><Term t="this_week" /></th><th className="n"><Term t="win_gain" /></th><th className="n hide-sm"><Term t="ros_cost" /></th></tr></thead>
+              <tbody>
+                {s.moves.map((m) => (
+                  <tr key={m.add}>
+                    <td><PlayerName name={m.add_name} onOpen={() => openPlayer(m.add)} sub={m.on_waivers ? "waivers" : undefined} /></td>
+                    <td className="wrap"><DropName m={m} onOpen={openPlayer} /></td>
+                    <td className="n hide-sm">{fmt1(m.games_this_week)}</td>
+                    <td className="n"><Delta value={m.delta_this_week} /></td>
+                    <td className="n">{m.win_prob_gain != null ? <Delta value={m.win_prob_gain * 100} suffix="%" /> : <span className="faint">–</span>}</td>
+                    <td className="n hide-sm">{m.ros_cost >= 0.5 ? <Delta value={-m.ros_cost} digits={0} /> : <span className="muted">none</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+      {s.plan && <Plan plan={s.plan} />}
+    </>
+  );
+}
+
+function Plan({ plan }: { plan: StreamPlan }) {
+  const { league, openPlayer } = useLeagueCtx();
+  const unit = league.settings?.scoring.kind === "categories" ? "value" : "points";
+  const gain = `${signed(plan.delta_this_week)} points this week${plan.win_prob_gain != null ? ` and ${signed(plan.win_prob_gain * 100)}% to win` : ""}`;
+  const cost = plan.ros_cost >= 0.5 ? `costs ${fmt0(plan.ros_cost)} rest-of-season ${unit}` : "costs nothing the rest of the season";
+  return (
+    <Panel title="Day-by-day plan" flush
+      note={`One roster spot, ${count(plan.adds, "add")}: ${gain}. It ${cost}, and it beats any single pickup.`}>
+      <div className="table-wrap">
+        <table className="data">
+          <thead><tr><th>Day</th><th>Add</th><th>Drop</th><th className="n">Games</th></tr></thead>
+          <tbody>
+            {plan.steps.map((p) => (
+              <tr key={p.period}>
+                <td>{p.date ? shortDate(p.date, true) : `Day ${p.period}`}</td>
+                <td><PlayerName name={p.add_name} onOpen={() => openPlayer(p.add)} sub={p.on_waivers ? "waivers" : undefined} /></td>
+                <td className="wrap"><DropName m={p} onOpen={openPlayer} /></td>
+                <td className="n">{fmt1(p.games)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
   );
 }
 

@@ -4,11 +4,11 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useLeagueCtx } from "../components/Layout";
 import { LeagueRulings, RulingTag } from "../components/Rulings";
 import { LeagueVotes } from "../components/Votes";
-import { Delta, Empty, ErrorBox, Injury, LoadingBlock, Notice, PageHead, Panel, PlayerName, Segmented, SortTh, SubTabs, Tag, Term, useSort } from "../components/ui";
+import { Delta, Empty, ErrorBox, Injury, Kpi, LoadingBlock, Notice, PageHead, Panel, PlayerName, Points, Segmented, SortTh, SubTabs, Tag, Term, useSort } from "../components/ui";
 import { askPath } from "../lib/ai";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { count, fmt0, fmt1, pct, relTime, signed, signedPct, verdictTone } from "../lib/format";
+import { count, fmt0, fmt1, outNote, pct, relTime, signed, signedPct, verdictTone, weekDigits } from "../lib/format";
 import { useActivity, useAiStatus, useTeam } from "../lib/queries";
 import { useToast } from "../lib/toast";
 import type { RulingCall, ThreeTeamSuggestion, TradeAsks, TradeDraftInput, TradeEval, TradeMove, TradeOffer, TradeOffers, TradeSide, TradeSuggestion } from "../lib/types";
@@ -64,7 +64,9 @@ export default function TradesPage() {
 }
 
 function TradeWorkspace() {
-  const { myTeamId, teams } = useLeagueCtx();
+  const { league, myTeamId, teams } = useLeagueCtx();
+  const deadline = league.settings?.trade_deadline;
+  const closed = Boolean(deadline) && Date.now() > new Date(deadline!).getTime();
   // The tool lives in the URL so Back (or reopening the app) returns to the same one.
   const [search, setSearch] = useSearchParams();
   const tab = TRADE_TABS.find((t) => t.value === search.get("tab"))?.value ?? "analyze";
@@ -92,6 +94,9 @@ function TradeWorkspace() {
       <div className="stack trade-workspace" style={{ gap: 0 }}>
         <SubTabs<Tab> label="Trade tools" value={tab} onChange={setTab} tabs={TRADE_TABS} />
         <div style={{ paddingTop: 10 }}>
+          {closed && (tab === "find" || tab === "target" || tab === "shop") && (
+            <Notice level="warn">Your league's trade deadline has passed, so none of these trades can be made. Treat them as what-ifs.</Notice>
+          )}
           {tab === "analyze" && <Analyzer draft={draft} setDraft={setDraft} submitted={submitted} setSubmitted={setSubmitted} />}
           {tab === "find" && <Finder onLoad={load} />}
           {tab === "target" && <Targeter key={`${search.get("target")}:${search.get("from")}`} onLoad={load} />}
@@ -249,10 +254,10 @@ function Analyzer({ draft, setDraft, submitted, setSubmitted }: {
           {evaluate.isFetching ? "Evaluating…" : "Evaluate trade"}
         </button>
         <span className="small muted">
-          {!three && `${draft.aGives.length} for ${draft.bGives.length}. Uneven trades drop the weakest player or pick up a free agent.`}
+          {!three && `${draft.aGives.length} for ${draft.bGives.length}. Uneven trades drop whichever of the weakest players the team would miss least, or pick up a free agent.`}
           {three && (idle.length && moving.length
             ? `${teamName(draft[idle[0]!])} has to send or get at least one player.`
-            : `${moving.length} player${moving.length === 1 ? "" : "s"} changing teams. A team that ends up with extra players drops its weakest; an open spot goes to a free agent.`)}
+            : `${moving.length} player${moving.length === 1 ? "" : "s"} changing teams. A team that ends up with extra players drops one of its weakest; an open spot goes to a free agent.`)}
         </span>
       </div>
       {evaluate.error && <ErrorBox error={evaluate.error} />}
@@ -279,20 +284,46 @@ function Analyzer({ draft, setDraft, submitted, setSubmitted }: {
   );
 }
 
+/** Whether a league's weekly changes are categories won rather than points, and how to write one. */
+function useWeekly() {
+  const kind = useLeagueCtx().league.settings?.scoring.kind;
+  const digits = weekDigits(kind);
+  return { digits, text: (x: number) => `${signed(x, digits)}${kind === "categories" ? " categories" : ""} per week` };
+}
+
 function SidePanel({ s }: { s: TradeSide }) {
+  const cats = s.unit === "categories";
+  const week = weekDigits(s.unit);
+  const total = cats ? 1 : 0;
+  const label = s.grade ?? s.verdict; // a trade scored before 7.4 has only the verdict
   return (
-    <Panel title={s.team_name} actions={<Tag tone={verdictTone(s.verdict)}><Term t="verdict">{s.verdict}</Term></Tag>}>
-      <div className="kpi" style={{ marginBottom: 8 }}>
-        <span className="k"><Term t="change_wk" /></span>
-        <span className={`v ${s.delta_per_week > 0 ? "up" : s.delta_per_week < 0 ? "down" : ""}`}>{s.delta_per_week > 0 ? "+" : ""}{fmt1(s.delta_per_week)}</span>
-      </div>
-      <dl className="kv">
-        {s.counted_as_pickups.length > 0 && (
-          <><dt><Term t="vs_roster" /></dt><dd><Delta value={s.delta_vs_roster_per_week} /> per week</dd></>
+    <Panel title={s.team_name} actions={<Tag tone={verdictTone(label)}><Term t="verdict">{label}</Term></Tag>}>
+      {s.reason && <p style={{ marginBottom: 8 }}>{s.reason}</p>}
+      <div className="row wrap" style={{ marginBottom: 8, gap: "8px 22px", alignItems: "start" }}>
+        <Kpi k={<Term t="change_wk" />} v={signed(s.delta_per_week, week)} s={cats ? "categories" : undefined}
+          tone={s.delta_per_week > 0 ? "up" : s.delta_per_week < 0 ? "down" : undefined} />
+        {s.range_low_per_week != null && s.range_high_per_week != null && (
+          <Kpi k={<Term t="trade_range" />} v={`${signed(s.range_low_per_week, week)} to ${signed(s.range_high_per_week, week)}`} />
         )}
-        <dt><Term t="trade_ros" /></dt><dd><Delta value={s.delta_ros} digits={0} /> ({signedPct(s.delta_pct)})</dd>
-        <dt><Term t="playoff_weeks" /></dt><dd><Delta value={s.delta_playoffs} digits={0} /></dd>
+        {s.p_gain != null && <Kpi k={<Term t="trade_chance" />} v={pct(s.p_gain)} />}
+      </div>
+      <Points title="For" tone="up" lines={s.advantages} />
+      <Points title="Against" tone="down" lines={s.disadvantages} />
+      <Points title="Risks" tone="warn" lines={s.risks} />
+      {s.categories && s.categories.length > 0 && <CategoryTable s={s} />}
+      <dl className="kv">
+        {s.delta_near_per_week != null && (
+          <><dt><Term t="trade_near" /></dt><dd><Delta value={s.delta_near_per_week} digits={week} /> per week</dd></>
+        )}
+        {s.counted_as_pickups.length > 0 && (
+          <><dt><Term t="vs_roster" /></dt><dd><Delta value={s.delta_vs_roster_per_week} digits={week} /> per week</dd></>
+        )}
+        <dt><Term t="trade_ros" /></dt><dd><Delta value={s.delta_ros} digits={total} /> ({signedPct(s.delta_pct)})</dd>
+        <dt><Term t="playoff_weeks" /></dt><dd><Delta value={s.delta_playoffs} digits={total} /></dd>
         <dt><Term t="raw_value" /></dt><dd><Delta value={s.raw_value_delta} digits={0} /></dd>
+        {s.before_win != null && (
+          <><dt><Term t="week_win" /></dt><dd>{pct(s.before_win)} → {pct(s.after_win)}</dd></>
+        )}
         {s.before_playoff_odds != null && (
           <>
             <dt><Term t="odds_change">Playoff odds</Term></dt><dd>{pct(s.before_playoff_odds)} → {pct(s.after_playoff_odds)}</dd>
@@ -301,6 +332,27 @@ function SidePanel({ s }: { s: TradeSide }) {
         )}
       </dl>
     </Panel>
+  );
+}
+
+/** Category leagues: the team's chance to win each category in an average week, before and after the trade. */
+function CategoryTable({ s }: { s: TradeSide }) {
+  return (
+    <div className="table-wrap" style={{ marginBottom: 8 }}>
+      <table className="data" aria-label={`${s.team_name} by category`}>
+        <thead><tr><th><Term t="cat_win">Category</Term></th><th className="n">Before</th><th className="n">After</th><th className="n">Change</th></tr></thead>
+        <tbody>
+          {s.categories?.map((c) => (
+            <tr key={c.category}>
+              <td>{c.category}</td>
+              <td className="n muted">{pct(c.before)}</td>
+              <td className="n strong">{pct(c.after)}</td>
+              <td className="n"><Delta value={c.delta * 100} digits={0} suffix="%" /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -316,11 +368,12 @@ export function TradeResult({ ev }: { ev: TradeEval }) {
   };
   return (
     <div className="stack">
+      {ev.closed && <Notice level="warn">Your league's trade deadline has passed, so this trade can't be made. Treat the numbers as a what-if.</Notice>}
       <div className={`grid ${cols}`} style={{ alignItems: "start" }}>
         {ev.sides.map((s) => <SidePanel key={s.team_id} s={s} />)}
       </div>
       <Notice>
-        <strong>Lineup fit is <Term t="fit">{ev.fairness.label}</Term>.</strong> {ev.fairness.reason} {ev.summary}
+        <strong>Lineup fit {ev.fairness.label.startsWith("favors") ? "" : "is "}<Term t="fit">{ev.fairness.label}</Term>.</strong> {ev.fairness.reason} {ev.summary}
         {ev.sides.every((s) => s.seen_delta_per_week != null) && (
           <> On the season averages each manager sees on ESPN: {ev.sides.map((s) => `${s.team_name} ${signed(s.seen_delta_per_week ?? 0)} per week (${signedPct(s.seen_delta_pct ?? 0)})`).join(", ")}.</>
         )}
@@ -349,7 +402,7 @@ export function TradeResult({ ev }: { ev: TradeEval }) {
             <tbody>
               {ev.players.map((p) => (
                 <tr key={p.player_id}>
-                  <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.player_id)} sub={p.games_out > 0 ? `out ~${fmt0(p.games_out)}g` : undefined} /></td>
+                  <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.player_id)} sub={outNote(p)} /></td>
                   <td className="hide-sm muted">{teamName(p.fantasy_team_id)}</td>
                   {three && <td className="hide-sm muted">{destination(p.player_id)}</td>}
                   <td className="hide-sm muted">{p.pro_team} · {p.positions.join(", ")}</td>
@@ -386,8 +439,10 @@ function Finder({ onLoad }: { onLoad: (d: Draft) => void }) {
   return (
     <div className="stack">
       {teams.length >= 3 && (
-        <Segmented label="Teams in the trade" value={mode} onChange={setMode}
-          options={[{ value: "2", label: "2 teams" }, { value: "3", label: "3 teams" }]} />
+        <div className="toolbar">
+          <Segmented label="Teams in the trade" value={mode} onChange={setMode}
+            options={[{ value: "2", label: "2 teams" }, { value: "3", label: "3 teams" }]} />
+        </div>
       )}
       {mode === "2" ? <TwoTeamFinder onLoad={onLoad} /> : <ThreeTeamFinder onLoad={onLoad} />}
     </div>
@@ -396,6 +451,7 @@ function Finder({ onLoad }: { onLoad: (d: Draft) => void }) {
 
 function TwoTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
   const { league, myTeamId, teams } = useLeagueCtx();
+  const weekly = useWeekly();
   const [team, setTeam] = useState<number | null>(myTeamId ?? teams[0]?.id ?? null);
   const [shape, setShape] = useState("even");
   const [partner, setPartner] = useState("");
@@ -464,7 +520,7 @@ function TwoTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
                     <td>{s.partner_name}</td>
                     <td className="wrap">{s.give_names.join(", ")}</td>
                     <td className="wrap">{s.get_names.join(", ")}</td>
-                    <td className="n"><Delta value={s.my_delta_per_week} /></td>
+                    <td className="n"><Delta value={s.my_delta_per_week} digits={weekly.digits} /></td>
                     <td className="n hide-sm">{signedPct(s.my_delta_pct)}</td>
                     <td className="n"><PartnerPct row={s} /></td>
                     <td className="hide-sm"><Tag tone={s.fairness.label === "win-win" ? "up" : undefined}>{s.fairness.label}</Tag></td>
@@ -494,6 +550,7 @@ function PartnerPct({ row }: { row: TradeSuggestion }) {
 /** Three-team rotations: you send one player to a team, it sends one on to a third, and that team sends one back. */
 function ThreeTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
   const { league, myTeamId, teams, teamName } = useLeagueCtx();
+  const weekly = useWeekly();
   const [team, setTeam] = useState<number | null>(myTeamId ?? teams[0]?.id ?? null);
   // Leave both open, pick one (the finder tries every team as the third), or pick both.
   const [partner, setPartner] = useState("");
@@ -562,7 +619,7 @@ function ThreeTeamFinder({ onLoad }: { onLoad: (d: Draft) => void }) {
                       <td className="wrap">{r.give_names[0]} <span className="muted">to {teamName(p)}</span></td>
                       <td className="wrap">{middle?.name} <span className="muted">{teamName(p)} to {teamName(q3)}</span></td>
                       <td className="wrap">{r.get_names[0]} <span className="muted">from {teamName(q3)}</span></td>
-                      <td className="n"><Delta value={r.my_delta_per_week} /></td>
+                      <td className="n"><Delta value={r.my_delta_per_week} digits={weekly.digits} /></td>
                       <td className="n hide-sm">{signedPct(r.my_delta_pct)}</td>
                       <td className="n" title={r.partners.map((s) => `${s.team_name}: ${signedPct(s.delta_pct)}`).join("\n")}>
                         {r.partners.map((s) => signedPct(s.delta_pct)).join(" / ")}
@@ -662,6 +719,7 @@ function Targeter({ onLoad }: { onLoad: (d: Draft) => void }) {
 
 function OfferResults({ data, search, onLoad }: { data: TradeOffers; search: TargetSearch; onLoad: (d: Draft) => void }) {
   const { league } = useLeagueCtx();
+  const weekly = useWeekly();
   const ai = useAiStatus();
   const want = andList(data.get_names);
   const analyze = (o: TradeOffer) => onLoad(twoTeam(search.team, data.partner_id, o.give, data.get));
@@ -693,7 +751,7 @@ function OfferResults({ data, search, onLoad }: { data: TradeOffers; search: Tar
     <div className="stack">
       <Notice>
         <strong>Top qualifying offer for {want}</strong>
-        <div>Send {andList(best.give_names)}. Your lineup gains {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {data.partner_name} projects {signedPct(best.partner_delta_pct)}.</div>
+        <div>Send {andList(best.give_names)}. Your lineup gains {weekly.text(best.my_delta_per_week)} ({signedPct(best.my_delta_pct)} rest of season). {data.partner_name} projects {signedPct(best.partner_delta_pct)}.</div>
       </Notice>
       {[1, 2, 3].map((n) => {
         const group = data.offers.filter((o) => o.give.length === n);
@@ -722,6 +780,7 @@ function OfferTable({ title, offers, show, withTeam = false, onAnalyze }: {
   withTeam?: boolean;
   onAnalyze: (o: TradeOffer) => void;
 }) {
+  const weekly = useWeekly();
   return (
     <Panel title={title} flush>
       <div className="table-wrap">
@@ -737,7 +796,7 @@ function OfferTable({ title, offers, show, withTeam = false, onAnalyze }: {
               <tr key={`${o.partner_id}:${o.give.join()}:${o.get.join()}`}>
                 {withTeam && <td className="wrap">{o.partner_name}</td>}
                 <td className="wrap">{(show === "give" ? o.give_names : o.get_names).join(", ")}</td>
-                <td className="n"><Delta value={o.my_delta_per_week} /></td>
+                <td className="n"><Delta value={o.my_delta_per_week} digits={weekly.digits} /></td>
                 <td className="n hide-sm">{signedPct(o.my_delta_pct)}</td>
                 <td className="n"><PartnerPct row={o} /></td>
                 <td className="hide-sm"><Tag tone={o.fairness.label === "win-win" ? "up" : undefined}>{o.fairness.label}</Tag></td>
@@ -835,6 +894,7 @@ function Shopper({ onLoad }: { onLoad: (d: Draft) => void }) {
 
 function AskResults({ data, search, onLoad }: { data: TradeAsks; search: ShopSearch; onLoad: (d: Draft) => void }) {
   const { league } = useLeagueCtx();
+  const weekly = useWeekly();
   const ai = useAiStatus();
   const shopping = andList(data.give_names);
   const everyTeam = data.partner_id == null;
@@ -866,7 +926,7 @@ function AskResults({ data, search, onLoad }: { data: TradeAsks; search: ShopSea
   return (
     <div className="stack">
       <Notice>
-        <strong>Best projected return for {shopping}:</strong> {andList(best.get_names)}{everyTeam ? ` from ${best.partner_name}` : ""}. Your team: {signed(best.my_delta_per_week)} per week ({signedPct(best.my_delta_pct)} rest of season). {best.partner_name}: {signedPct(best.partner_delta_pct)}.
+        <strong>Best projected return for {shopping}:</strong> {andList(best.get_names)}{everyTeam ? ` from ${best.partner_name}` : ""}. Your team: {weekly.text(best.my_delta_per_week)} ({signedPct(best.my_delta_pct)} rest of season). {best.partner_name}: {signedPct(best.partner_delta_pct)}.
       </Notice>
       {[1, 2, 3].map((n) => {
         const group = data.offers.filter((o) => o.get.length === n);
@@ -911,6 +971,16 @@ function RecentMoves() {
         ))}
       </ul>
     </Panel>
+  );
+}
+
+/** A posted trade's change per week for one team, with its grade when it has one. */
+function SideCell({ s }: { s: TradeSide }) {
+  return (
+    <>
+      <Delta value={s.delta_per_week} digits={weekDigits(s.unit)} />
+      {s.grade && <div className={`tiny ${verdictTone(s.grade) ?? "muted"}`}>{s.grade}</div>}
+    </>
   );
 }
 
@@ -975,9 +1045,9 @@ export function Board({ onLoad }: { onLoad: (d: Draft) => void }) {
                         </span>
                       </div>
                     </td>
-                    <td className="n"><Delta value={a.delta_per_week} /></td>
-                    <td className="n"><Delta value={b.delta_per_week} /></td>
-                    {anyThree && <td className="n">{c ? <Delta value={c.delta_per_week} /> : <span className="faint">–</span>}</td>}
+                    <td className="n"><SideCell s={a} /></td>
+                    <td className="n"><SideCell s={b} /></td>
+                    {anyThree && <td className="n">{c ? <SideCell s={c} /> : <span className="faint">–</span>}</td>}
                     <td className="wrap hide-sm muted">{p.note || "–"}</td>
                     <td className="n">
                       <div className="row" style={{ justifyContent: "flex-end" }}>

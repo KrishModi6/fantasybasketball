@@ -7,13 +7,21 @@ export const fmt0 = (x: number | null | undefined) => (x == null || Number.isNaN
 export const fmt1 = (x: number | null | undefined) => (x == null || Number.isNaN(x) ? "–" : nf1.format(x));
 export const pct = (x: number | null | undefined, digits = 0) =>
   x == null ? "–" : `${(x * 100).toFixed(digits)}%`;
+/** The other side's share of a two-way chance, so the two shown add up to 100%: 84.5% and 15.5% would both round up. */
+export const pctRest = (x: number) => pct(1 - Math.round(x * 100) / 100);
 export const signed = (x: number, digits = 1) => {
   if (Math.abs(x) < 0.5 * 10 ** -digits) return (0).toFixed(digits);
   return `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(digits)}`;
 };
 export const signedInt = (x: number) => signed(x, 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 export const signedPct = (x: number, digits = 1) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x * 100).toFixed(digits)}%`;
-export const verdictTone = (v: string | null | undefined) => (v === "advantageous" ? "up" as const : v === "disadvantageous" ? "down" as const : undefined);
+const GOOD_TRADE = ["strong win", "moderate win", "slight advantage", "advantageous"];
+const BAD_TRADE = ["strong loss", "moderate loss", "slight disadvantage", "disadvantageous"];
+/** The colour of a trade side's grade, or of the plain verdict an older version saved. */
+export const verdictTone = (v: string | null | undefined) =>
+  (v && GOOD_TRADE.includes(v) ? "up" as const : v && BAD_TRADE.includes(v) ? "down" as const : undefined);
+/** Decimals for a weekly change: points move by whole numbers, categories won by fractions of one. */
+export const weekDigits = (kind: string | null | undefined) => (kind === "categories" ? 2 : 1);
 export const record = (w: number, l: number, t = 0) => (t ? `${w}–${l}–${t}` : `${w}–${l}`);
 export const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 type Projected = { proj_wins: number; proj_ties: number; proj_games: number; byes: number };
@@ -53,7 +61,7 @@ export const powerMix = (
   const soFar = t.season_basis === "all_play"
     ? `weekly scores so far (beat ${pct(t.season_pct)} of the league)`
     : `this season's record (${record(t.wins, t.losses, t.ties)})`;
-  return `${pct(t.season_weight)} ${soFar}, ${pct(1 - t.season_weight)} ${projected}`;
+  return `${pct(t.season_weight)} ${soFar}, ${pctRest(t.season_weight)} ${projected}`;
 };
 
 export function relTime(iso: string | null | undefined): string {
@@ -145,4 +153,17 @@ export function teammateLabel(t: { pct: number; out: { name: string }[]; back: {
   const who = t.pct > 0 ? t.out : t.back;
   if (!who.length) return undefined;
   return `${t.pct > 0 ? "+" : "−"}${Math.abs(Math.round(t.pct))}% · ${lastNames(who.map((w) => w.name))} ${t.pct > 0 ? "out" : "back"}`;
+}
+
+/** The note by an injured player's name: "out ~6g", or "out for the season" once he isn't expected in another game. */
+export function outNote(p: { games_out: number; ros_games: number }): string | undefined {
+  if (p.games_out < 1) return undefined;
+  return p.ros_games > 0 ? `out ~${fmt0(p.games_out)}g` : "out for the season";
+}
+
+/** A name as people type it: lower case, no accents, apostrophes or periods, and a space for a hyphen. The server's
+ * player search does the same (plain_name in server/app/routers/analysis.py). */
+export function plainName(name: string): string {
+  return name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/-/g, " ").replace(/[^\p{L}\p{N} ]/gu, "")
+    .replace(/ +/g, " ").trim();
 }

@@ -27,6 +27,7 @@ from ..constants import (
     ESPN_PRO_TEAMS,
     ESPN_SLOT_IDS,
     ESPN_STAT_IDS,
+    UNMODELLED_STATS,
     BASE_POSITIONS,
 )
 from ..models import (
@@ -349,7 +350,7 @@ def parse_pro_schedule(data: dict, season: int) -> ProSchedule:
 
 
 def parse_injury_report(data: dict) -> dict[str, dict]:
-    """athlete id -> {status, note, return_date}"""
+    """athlete id -> {status, note, note_date, return_date}"""
     out: dict[str, dict] = {}
     for team in data.get("injuries", []):
         for inj in team.get("injuries", []):
@@ -362,10 +363,11 @@ def parse_injury_report(data: dict) -> dict[str, dict]:
                     break
             if not aid:
                 continue
-            ret = (inj.get("details") or {}).get("returnDate")
+            ret, written = (inj.get("details") or {}).get("returnDate"), inj.get("date")
             out[aid] = {
                 "status": _INJURY_STATUS.get(inj.get("status", ""), (inj.get("status") or "").upper()),
                 "note": inj.get("shortComment") or inj.get("longComment"),
+                "note_date": date.fromisoformat(written[:10]) if written else None,
                 "return_date": date.fromisoformat(ret[:10]) if ret else None,
             }
     return out
@@ -398,16 +400,16 @@ def parse_settings(data: dict, season: int) -> LeagueSettings:
     sc = s.get("scoringSettings", {})
     stype = sc.get("scoringType", "H2H_POINTS")
     items = sc.get("scoringItems", [])
-    if stype in ("H2H_POINTS", "POINTS"):
-        points = {}
-        for it in items:
-            key = ESPN_STAT_IDS.get(it.get("statId"))
-            if key:
-                points[key] = float(it.get("points", 0))
-        scoring = ScoringSettings(kind="points", points=points)
+    known = [(ESPN_STAT_IDS[it["statId"]], it) for it in items if it.get("statId") in ESPN_STAT_IDS]
+    if stype in ("H2H_POINTS", "POINTS", "TOTAL_SEASON_POINTS"):
+        scoring = ScoringSettings(kind="points", points={key: float(it.get("points", 0)) for key, it in known})
+        scored = [key for key, points in scoring.points.items() if points]
     else:
-        cats = [ESPN_STAT_IDS[it["statId"]] for it in items if it.get("statId") in ESPN_STAT_IDS]
-        scoring = ScoringSettings(kind="categories", categories=cats, points={})
+        # H2H_CATEGORY counts every category as a win, loss or tie; H2H_MOST_CATEGORIES is one result a week.
+        scoring = ScoringSettings(kind="categories", categories=[key for key, _ in known], points={},
+                                  each_category=stype == "H2H_CATEGORY")
+        scored = scoring.categories
+    unsupported = _unsupported(stype, scored, sum(1 for it in items if it.get("statId") not in ESPN_STAT_IDS))
     slots_raw = (s.get("rosterSettings") or {}).get("lineupSlotCounts", {})
     roster_slots = {
         ESPN_SLOT_IDS[int(k)]: int(v) for k, v in slots_raw.items() if int(k) in ESPN_SLOT_IDS and int(v) > 0
@@ -437,11 +439,41 @@ def parse_settings(data: dict, season: int) -> LeagueSettings:
         waiver_hours=int(waiver_hours) if isinstance(waiver_hours, (int, float)) and waiver_hours >= 0 else 48,
         trade_deadline=datetime.fromtimestamp(deadline / 1000, tz=timezone.utc) if deadline else None,
         lineup_lock="daily",
+        playoff_seeding_tiebreaker=str(sched.get("playoffSeedingRule") or "H2H_RECORD"),
+        unsupported=unsupported,
     )
+
+
+def _unsupported(stype: str, scored: list[str], unknown: int) -> list[str]:
+    """What the league's scoring uses that the projections leave out, so a page can say so."""
+    out = []
+    if stype == "ROTO":
+        out.append("Rotisserie standings aren't modelled: rankings and odds compare teams head to head by category.")
+    elif stype == "TOTAL_SEASON_POINTS":
+        out.append("This league is decided by total points, not weekly matchups: read the points per week, not the odds.")
+    if stype != "ROTO" and "CATEGOR" not in stype and "MIN" in scored:
+        out.append("Points for minutes count in projections, but not in the matchup simulator.")
+        scored = [s for s in scored if s != "MIN"]
+    missing = [UNMODELLED_STATS[s] for s in scored if s in UNMODELLED_STATS]
+    if missing:
+        out.append(f"Not projected, so left out of every number: {', '.join(missing)}.")
+    if unknown:
+        out.append(f"{unknown} scoring {'stat' if unknown == 1 else 'stats'} Courtside doesn't recognize "
+                   f"{'is' if unknown == 1 else 'are'} left out of every number.")
+    return out
+
+
+def _adds_used(team: dict, matchup_period: int) -> int | None:
+    """Pickups a team has made this matchup, from ESPN's transaction counter. None when ESPN doesn't send one."""
+    counter = team.get("transactionCounter")
+    if not isinstance(counter, dict) or not isinstance(counter.get("matchupAcquisitionTotals"), dict):
+        return None
+    return int(counter["matchupAcquisitionTotals"].get(str(matchup_period)) or 0)
 
 
 def parse_teams(data: dict) -> list[FantasyTeam]:
     members = {m.get("id"): m for m in data.get("members", [])}
+    current = int((data.get("status") or {}).get("currentMatchupPeriod") or 1)
     teams = []
     for t in data.get("teams", []):
         owner = None
@@ -468,6 +500,7 @@ def parse_teams(data: dict) -> list[FantasyTeam]:
                 losses=int(rec.get("losses", 0)),
                 ties=int(rec.get("ties", 0)),
                 points_for=float(rec.get("pointsFor", 0) or 0),
+                adds_used=_adds_used(t, current),
                 points_against=float(rec.get("pointsAgainst", 0) or 0),
             )
         )
@@ -519,16 +552,21 @@ def parse_matchups(data: dict, regular_season_matchups: int) -> list[Matchup]:
     return out
 
 
+def _severity(status: str | None) -> int:
+    order = ("ACTIVE", "DAY_TO_DAY", "QUESTIONABLE", "DOUBTFUL", "OUT", "SUSPENSION", "INJURY_RESERVE")
+    return order.index(status) if status in order else 0
+
+
 def attach_injuries(players: dict[str, Player], report: dict[str, dict]) -> None:
     for pid, info in report.items():
         p = players.get(pid)
         if not p:
             continue
-        if info.get("status"):
-            # The fantasy feed status wins when it's more severe (e.g. INJURY_RESERVE).
-            if p.injury_status in ("ACTIVE", "", None):
-                p.injury_status = info["status"]
-        p.injury_note = info.get("note")
+        # The more serious of the two: on a game day the fantasy feed can still say day to day for a player the
+        # report has already ruled out, and only the feed says INJURY_RESERVE.
+        if _severity(info.get("status")) > _severity(p.injury_status):
+            p.injury_status = info["status"]
+        p.injury_note, p.injury_note_date = info.get("note"), info.get("note_date")
         p.expected_return = info.get("return_date")
 
 

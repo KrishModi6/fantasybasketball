@@ -273,6 +273,7 @@ def save_bundle(shot_model: ShotModel, beta: dict[str, float], league: dict[str,
 # ---- live season (sync time) --------------------------------------------------
 
 LIVE_TTL = timedelta(hours=6)
+NBA_RETRY = timedelta(minutes=30)  # how long to leave NBA.com alone after it didn't answer
 # A daily copy of the live file, published from a home connection by `scripts.push_tracking_s3 --live`
 # and served by CloudFront from the Courtside S3 bucket (docs/AWS.md). Apps read it before asking NBA.com,
 # which also gives xFP to hosts NBA.com won't answer. FBB_TRACKING_URL="" turns it off.
@@ -334,12 +335,16 @@ def fetch_cloud_live(season: int, etag: str = "") -> dict | None:
     return {**live, "etag": r.headers.get("ETag", "")}
 
 
+_nba_down: dict[int, datetime] = {}  # season -> when NBA.com last didn't answer
+
+
 def refresh_live(season: int, client=None, cloud: bool = True) -> dict:
     """This season's shots and dashboards through yesterday (US Eastern), cached for LIVE_TTL.
 
     The published copy comes first; when it reaches yesterday NBA.com isn't asked at all. Otherwise only
     shots from days neither copy has are downloaded, so a sync costs a handful of requests, and when
     NBA.com can't be reached the newest copy on hand is used even if it's a day or two old."""
+    from .connectors.base import ConnectorError
     from .connectors.nba_stats import NbaStatsClient, compact_shot
 
     live = _load_live(season)
@@ -356,6 +361,12 @@ def refresh_live(season: int, client=None, cloud: bool = True) -> dict:
             if live["through"] == through:
                 return live
     own = client is None
+    have = live.get("season") == season and live.get("dash")
+    # A blocked connection takes 12 seconds to say so, and during games a league refreshes every few minutes.
+    if own and now - _nba_down.get(season, now - NBA_RETRY) < NBA_RETRY:
+        if have:
+            return live
+        raise ConnectorError("NBA.com didn't answer a few minutes ago; trying again later")
     try:
         client = client or NbaStatsClient(timeout=12, attempts=1)  # a blocked (cloud) host fails fast
         dash = client.dashboards(season, date.fromisoformat(through))
@@ -365,7 +376,9 @@ def refresh_live(season: int, client=None, cloud: bool = True) -> dict:
         shots += [compact_shot(r) for r in client.season_shots(season, through=date.fromisoformat(through),
                                                                start=start)]
     except Exception as exc:  # noqa: BLE001 - NBA.com is optional; an older copy beats none
-        if live.get("season") != season or not live.get("dash"):
+        if own:
+            _nba_down[season] = now
+        if not have:
             raise
         log.info("NBA.com unavailable (%s); using tracking through %s", exc, live["through"])
         return live

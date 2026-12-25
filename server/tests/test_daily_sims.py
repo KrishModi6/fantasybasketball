@@ -8,8 +8,10 @@ import json
 
 import pytest
 
-from scripts import backtest_sims as B
-from scripts import daily_sims as D
+pytest.importorskip("boto3")  # requirements-dev.txt
+
+from scripts import backtest_sims as B  # noqa: E402
+from scripts import daily_sims as D  # noqa: E402
 
 
 class FakeS3:
@@ -86,7 +88,7 @@ def test_a_new_pool_plays_its_first_slice_then_reports_then_sends_the_rest(seaso
 
 
 def test_a_pool_already_there_is_reported_first_and_grows_from_its_last_league(season):
-    s3 = FakeS3([f"sims/results/daily-2027-w3/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in (0, 1, 5)])
+    s3 = FakeS3([f"sims/results/daily-2027-w3-{D.ENGINE}/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in (0, 1, 5)])
     lam = FakeLambda(s3)
     D.check(FakeSession(s3, lam), "b", 2027, leagues=10)
     assert lam.calls[0] == ("report",)
@@ -94,8 +96,9 @@ def test_a_pool_already_there_is_reported_first_and_grows_from_its_last_league(s
     assert all(len(c[1]) <= D.PER_INVOCATION for c in lam.calls if c[0] == "tasks")
 
 
-def test_another_weeks_pool_doesnt_count(season):
-    s3 = FakeS3([f"sims/results/daily-2027-w2/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(50)])
+@pytest.mark.parametrize("other", [f"w2-{D.ENGINE}", "w3", "w3-7.3"])
+def test_another_weeks_or_versions_pool_doesnt_count(season, other):
+    s3 = FakeS3([f"sims/results/daily-2027-{other}/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(50)])
     lam = FakeLambda(s3)
     D.check(FakeSession(s3, lam), "b", 2027, leagues=70)
     assert _sent(lam) == list(range(70))  # w3 is a new pool
@@ -103,7 +106,7 @@ def test_another_weeks_pool_doesnt_count(season):
 
 def test_a_pool_stops_growing_at_its_cap(season, monkeypatch):
     monkeypatch.setattr(D, "MAX_LEAGUES", 8)
-    s3 = FakeS3([f"sims/results/daily-2027-w3/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(6)])
+    s3 = FakeS3([f"sims/results/daily-2027-w3-{D.ENGINE}/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(6)])
     lam = FakeLambda(s3)
     assert D.check(FakeSession(s3, lam), "b", 2027, leagues=50)["added"] == 2
 
@@ -134,6 +137,6 @@ def test_a_run_after_the_step_down_adds_the_smaller_batch(season, monkeypatch):
             return datetime(2027, 2, 1, 7, 30, tzinfo=tz)
 
     monkeypatch.setattr(D, "datetime", After)
-    s3 = FakeS3([f"sims/results/daily-2027-w3/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(4)])
+    s3 = FakeS3([f"sims/results/daily-2027-w3-{D.ENGINE}/2027_{lg}_g{B.APP_GROUP}.json.gz" for lg in range(4)])
     lam = FakeLambda(s3)
     assert D.check(FakeSession(s3, lam), "b", 2027)["added"] == D.batch(3, D.LATER_BUDGET_GBS)

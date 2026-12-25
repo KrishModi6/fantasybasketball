@@ -161,6 +161,25 @@ def sps_projection(history: list[SeasonLine], target_season: int, age: float | N
                     seasons_used=[h.season for h in used])
 
 
+OREB_PRIOR_REBOUNDS = 150.0  # league-average rebounds a player's own offensive share is blended with
+
+
+def oreb_share(lines: list[SeasonLine]) -> float:
+    """The share of a player's rebounds that are offensive, from the seasons that record the split."""
+    from .boxscore import OREB_SHARE
+
+    split = [(x.stats.get("OREB", 0.0), x.stats.get("OREB", 0.0) + x.stats.get("DREB", 0.0)) for x in lines]
+    off, total = sum(o for o, _ in split), sum(t for _, t in split)
+    return (off + OREB_PRIOR_REBOUNDS * OREB_SHARE) / (total + OREB_PRIOR_REBOUNDS)
+
+
+def split_rebounds(per_game: dict[str, float], share: float) -> dict[str, float]:
+    """Adds OREB and DREB to a projected line, for leagues that score them."""
+    reb = per_game.get("REB", 0.0)
+    per_game["OREB"], per_game["DREB"] = share * reb, (1 - share) * reb
+    return per_game
+
+
 def per_game_from_rates(rates: dict[str, float], mpg: float) -> dict[str, float]:
     """Per-game box score from per-minute rates; attempts and points derived from makes + misses."""
     pg = {k: v * mpg for k, v in rates.items()}

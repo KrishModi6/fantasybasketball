@@ -10,6 +10,7 @@ from .models import LeagueSnapshot, ProSchedule
 
 LIGHT_WEEK_SHARE = 0.8  # a week with fewer team-games than this share of a typical week is "light"
 GAME_LENGTH = timedelta(hours=3)  # tip-off to final buzzer, with room for overtime
+TYPICAL_GAME = timedelta(hours=2, minutes=30)  # the listed tip-off to the final buzzer of an ordinary game
 
 
 def live_window(sched: ProSchedule, period: int) -> tuple[datetime, datetime] | None:
@@ -34,6 +35,15 @@ def game_state(sched: ProSchedule, period: int, team: str, at: datetime | None) 
     if at < window[0]:
         return "upcoming"
     return "final" if at >= window[1] else None
+
+
+def clock_left(sched: ProSchedule, period: int, team: str, at: datetime | None) -> float:
+    """Roughly how much of a team's game that day is still to be played, from 1 (not started) to 0. 1 when its
+    tip-off isn't known."""
+    tip = sched.team_tips.get(period, {}).get(team)
+    if at is None or tip is None:
+        return 1.0
+    return min(1.0, max(0.0, 1 - (at - tip) / TYPICAL_GAME))
 
 
 def week_units(sched: ProSchedule, light_share: float = LIGHT_WEEK_SHARE,
@@ -124,16 +134,6 @@ def period_to_matchup(snapshot: LeagueSnapshot) -> dict[int, int]:
         for d in days:
             out[d] = mp
     return out
-
-
-def regular_season_periods(snapshot: LeagueSnapshot) -> list[int]:
-    reg = snapshot.settings.regular_season_matchups
-    return sorted(mp for mp in snapshot.settings.matchup_periods if mp <= reg)
-
-
-def playoff_periods(snapshot: LeagueSnapshot) -> list[int]:
-    reg = snapshot.settings.regular_season_matchups
-    return sorted(mp for mp in snapshot.settings.matchup_periods if mp > reg)
 
 
 def remaining_days(snapshot: LeagueSnapshot, through_playoffs: bool = True) -> list[int]:

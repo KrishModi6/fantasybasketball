@@ -13,20 +13,22 @@ The agent runs the same code as the rest of the app (`server/app/services/ai_too
 | `free_agents` | Free agents sorted by rest-of-season value, games in the next 7 days, or points per game |
 | `waiver_recommendations` | Add/drop moves simulated against the team's real daily lineups, plus this week's streams |
 | `player_details` | One player's projection sources and weights, adjustments, ML factors, recent games and news |
-| `evaluate_trade` | The trade analyzer: both rosters re-simulated, playoff odds before and after, fairness |
+| `evaluate_trade` | The trade analyzer: both rosters re-simulated, each side's grade, the chance it helps and its 80% range, playoff odds before and after, fairness |
 | `evaluate_three_team_trade` | The same analysis for a trade between three teams, given every player who moves and where |
 | `trade_ideas` | The trade finder for a team, optionally against one partner |
 | `three_team_trade_ideas` | The three-team finder: rotations where the user sends one player to a team, it sends one to a third, and that team sends one back |
 | `trade_offers` | What to offer for specific players on another team: offers of 1 to 3 of the user's players that the other team accepts |
 | `what_to_ask_for` | What to ask for 1 to 3 of the user's own players, from one team that wants them or from every team: packages fair to both sides (as many players back as the user gives, unless asked) |
-| `simulate_matchup` | The Monte Carlo matchup simulator (6,000 runs), with players benched if asked |
-| `league_news` | Recent headlines and injury changes (context only, never a reason to override the numbers) |
+| `simulate_matchup` | The Monte Carlo matchup simulator (10,000 runs, as on the Matchups page), with players benched if asked |
+| `lineup_choices` | Who to start and who to sit on each day left in this week's matchup |
+| `league_trades` | Trades the league has completed: each side's numbers, the league's votes and any ruling |
+| `league_news` | Recent headlines, with the league's players they mention (context only, never a reason to override the numbers) |
 
 Quick questions on the page include trade ideas and completed-trade review. Asking from **Analyze**, **Target a player** or **Shop a player** runs the same engine with the submitted teams, players and package sizes and sends those results to the assistant. Completed-trade review uses the league's actual transactions, votes and rulings. Follow-ups continue the conversation through `previous_response_id`. An expired conversation can be retried as a new question.
 
 Quick questions for waivers, matchups, injuries, season outlooks, and rankings compute their league evidence before the model writes. Trade advice reports whether the engine supports sending the package, revising it, or holding your roster. An offer has to improve your projected lineup and preserve it on season averages before the assistant can recommend it.
 
-Only the question and the tool results the model asks for are sent to OpenAI. ESPN cookies, accounts and the rest of the database never leave the server.
+Each question goes to OpenAI with your league's name, scoring and lineup rules, your team's name, and the results used to answer it. Those can include team and manager names, votes and the admin's notes on rulings. ESPN cookies, accounts and the rest of the database never leave the server.
 
 ## Where the OpenAI key lives
 
@@ -34,7 +36,7 @@ The server picks a transport from its settings (`server/app/services/ai.py`):
 
 | Mode | Settings | Used by |
 |---|---|---|
-| `direct` | The user's own key, saved under **Assistant > Your OpenAI key** | Anyone who wants to use their own OpenAI account; it's checked against OpenAI, stored encrypted, and used only for that user's questions |
+| `direct` | The user's own key, saved in the Assistant tab's settings, under **OpenAI API key** | Anyone who wants to use their own OpenAI account; it's checked against OpenAI, stored encrypted, and used only for that user's questions |
 | `direct` | `FBB_OPENAI_API_KEY` | A hosted server that holds its own key |
 | `proxy` | `FBB_AI_PROXY_URL` + `FBB_AI_PROXY_TOKEN` | The desktop app: the key stays in Cloudflare |
 | `off` | neither | The Assistant tab explains how to turn it on |

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, isLocalApp } from "../lib/api";
-import { pct, relTime, verdictTone } from "../lib/format";
+import { pct, relTime, verdictTone, weekDigits } from "../lib/format";
 import { useToast } from "../lib/toast";
 import type { Ruling, RulingCall, RulingNumbers } from "../lib/types";
 import { useLeagueCtx } from "./Layout";
@@ -19,6 +19,7 @@ const odds = (before: number | null, after: number | null) =>
 
 /** Courtside's own numbers for a trade, one row a team. */
 export function NumbersTable({ numbers }: { numbers: RulingNumbers }) {
+  const chance = numbers.sides.some((s) => s.p_gain != null); // not on trades scored before 7.4
   return (
     <div className="table-wrap">
       <table className="data">
@@ -26,6 +27,7 @@ export function NumbersTable({ numbers }: { numbers: RulingNumbers }) {
           <tr>
             <th>Team</th>
             <th className="n"><Term t="change_wk" /></th>
+            {chance && <th className="n"><Term t="trade_chance" /></th>}
             <th className="n"><Term t="odds_change">Playoff odds</Term></th>
             <th className="n"><Term t="odds_change">Title odds</Term></th>
             <th><Term t="verdict">Courtside's verdict</Term></th>
@@ -35,10 +37,11 @@ export function NumbersTable({ numbers }: { numbers: RulingNumbers }) {
           {numbers.sides.map((s) => (
             <tr key={s.team_id}>
               <td>{s.team_name ?? `Team ${s.team_id}`}</td>
-              <td className="n">{s.delta_per_week == null ? "–" : <Delta value={s.delta_per_week} />}</td>
+              <td className="n">{s.delta_per_week == null ? "–" : <Delta value={s.delta_per_week} digits={weekDigits(s.unit)} />}</td>
+              {chance && <td className="n">{s.p_gain == null ? "–" : pct(s.p_gain)}</td>}
               <td className="n">{odds(s.before_playoff_odds, s.after_playoff_odds)}</td>
               <td className="n">{odds(s.before_title_odds, s.after_title_odds)}</td>
-              <td>{s.verdict ? <Tag tone={verdictTone(s.verdict)}>{s.verdict}</Tag> : "–"}</td>
+              <td>{s.verdict ? <Tag tone={verdictTone(s.grade ?? s.verdict)}>{s.grade ?? s.verdict}</Tag> : "–"}</td>
             </tr>
           ))}
         </tbody>

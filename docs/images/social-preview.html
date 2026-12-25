@@ -1,0 +1,90 @@
+<!doctype html>
+<!-- Source of social-preview.png (1280x640), the picture GitHub shows when the repository is shared.
+     To make it again (Windows, with full paths to both files):
+       "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless --hide-scrollbars --force-device-scale-factor=1
+         --window-size=1280,640 --screenshot="social-preview.png" "social-preview.html"
+     Colours are the app's dark theme (web/src/styles.css); the ball is web/public/icon.svg. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Courtside social preview</title>
+    <style>
+      :root {
+        --bg: #0f1115;
+        --raised: #1b2028;
+        --border: #2a313b;
+        --text: #d7dce2;
+        --muted: #8b949e;
+        --up: #3fb950;
+        --down: #f0625a;
+        --ball: #e2531f;
+        --font: "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+      }
+      * { box-sizing: border-box; margin: 0; }
+      body {
+        position: relative;
+        width: 1280px;
+        height: 640px;
+        overflow: hidden;
+        padding: 60px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font);
+      }
+      .court { position: absolute; top: -70px; right: -250px; width: 540px; height: 540px; opacity: 0.55; }
+      .ball { fill: none; stroke: var(--ball); }
+      .brand { display: flex; align-items: center; gap: 18px; font-size: 40px; font-weight: 600; letter-spacing: -0.01em; }
+      .brand svg { width: 60px; height: 60px; }
+      h1 { margin-top: 44px; color: #fff; font-size: 84px; font-weight: 700; line-height: 1.06; letter-spacing: -0.03em; }
+      p { margin-top: 24px; font-size: 33px; color: var(--text); }
+      ol {
+        position: absolute;
+        left: 64px;
+        right: 64px;
+        bottom: 60px;
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 8px;
+        padding: 0;
+        list-style: none;
+      }
+      li { height: 86px; border-top: 14px solid var(--tone); padding-top: 12px; color: var(--muted); font-size: 24px; line-height: 1.15; }
+      li:nth-child(1) { --tone: #8f3f3b; }
+      li:nth-child(2) { --tone: #6b3432; }
+      li:nth-child(3) { --tone: #472a2b; }
+      li:nth-child(4) { --tone: #39424e; }
+      li:nth-child(5) { --tone: #1f3d2a; }
+      li:nth-child(6) { --tone: var(--up); }
+      li:nth-child(7) { --tone: #2c7a3a; }
+      li.verdict { color: #fff; font-size: 28px; font-weight: 700; line-height: 1.1; }
+    </style>
+  </head>
+  <body>
+    <svg class="court ball" viewBox="12 12 40 40" aria-hidden="true">
+      <clipPath id="inside"><circle cx="32" cy="32" r="19" /></clipPath>
+      <circle cx="32" cy="32" r="19" stroke-width="1" />
+      <g clip-path="url(#inside)" stroke-width="0.8">
+        <path d="M13 32h38M32 13v38" />
+        <circle cx="2.5" cy="32" r="19.5" />
+      </g>
+    </svg>
+    <div class="brand">
+      <svg class="ball" viewBox="11 11 42 42" aria-hidden="true">
+        <circle cx="32" cy="32" r="19" stroke-width="4" />
+        <path d="M13 32h38M32 13v38M19.5 18.5c6 4.2 6 22.8 0 27M44.5 18.5c-6 4.2-6 22.8 0 27" stroke-width="3" />
+      </svg>
+      Courtside
+    </div>
+    <h1>Know if the trade helps<br />before you accept it.</h1>
+    <p>Free, open source app for ESPN fantasy basketball</p>
+    <ol>
+      <li>strong<br />loss</li>
+      <li>moderate<br />loss</li>
+      <li>slight<br />disadvantage</li>
+      <li>fair</li>
+      <li>slight<br />advantage</li>
+      <li class="verdict">moderate<br />win</li>
+      <li>strong<br />win</li>
+    </ol>
+  </body>
+</html>

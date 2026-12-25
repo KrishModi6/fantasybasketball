@@ -13,6 +13,7 @@ import { useToast } from "../lib/toast";
 import type { League, TeamRef } from "../lib/types";
 import { InviteButton } from "./Invite";
 import { PlayerDrawer } from "./PlayerDrawer";
+import { Search } from "./Search";
 import { VersionBadge } from "./VersionBadge";
 import { ErrorBox, LoadingBlock, Notice } from "./ui";
 
@@ -150,7 +151,7 @@ function LeagueSwitch({ current }: { current: League | undefined }) {
 }
 
 const AWS_NOTE = "The daily NBA.com tracking data behind xFP and Luck is published on Amazon Web Services (S3 and "
-  + "CloudFront), and Courtside's simulations are tested at scale on AWS Lambda and re-checked there every morning "
+  + "CloudFront), and Courtside's simulations are tested at scale on AWS Lambda and re-checked there twice a day "
   + "against this season's results.";
 
 function Dock({ league, myTeamId }: { league: League; myTeamId: number | null }) {
@@ -225,6 +226,7 @@ export function LeagueLayout() {
 
   const base = `/l/${leagueId}`;
   const tabs = leagueTabs(base, Boolean(league?.me?.is_admin));
+  const reference = [{ to: `${base}/glossary`, label: "Glossary" }, { to: `${base}/methodology`, label: "Methodology" }];
   const s = league?.settings;
 
   return (
@@ -236,8 +238,9 @@ export function LeagueLayout() {
         <BackButton fallback={base} />
         <Link to={base} className="brand" aria-label="League home" title="League home"><BrandMark /> <span className="hide-sm">Courtside</span></Link>
         <LeagueSwitch current={league} />
-        {league && <span className="small muted hide-sm">{league.season - 1}–{String(league.season).slice(2)}{s ? ` · Week ${s.current_matchup_period}` : ""}</span>}
+        {league && <span className="small muted season">{league.season - 1}–{String(league.season).slice(2)}{s ? ` · Week ${s.current_matchup_period}` : ""}</span>}
         <span className="spacer" />
+        {ctx && <Search key={ctx.league.id} league={ctx.league} pages={[...tabs, ...reference]} openPlayer={ctx.openPlayer} />}
         {league && <SyncStatus league={league} />}
         {league && <InviteButton league={league} />}
         <VersionBadge />
@@ -252,8 +255,7 @@ export function LeagueLayout() {
 
       <nav className="tabstrip" aria-label="Sections">
         {tabs.map((t) => <NavLink key={t.to} to={t.to} end={t.end}>{t.label}</NavLink>)}
-        <NavLink to={`${base}/glossary`} className="end">Glossary</NavLink>
-        <NavLink to={`${base}/methodology`}>Methodology</NavLink>
+        {reference.map((t, i) => <NavLink key={t.to} to={t.to} className={i ? undefined : "end"}>{t.label}</NavLink>)}
       </nav>
 
       <div className="workspace">

@@ -5,9 +5,6 @@ name: Refresh league data
 # Set two repository secrets to enable it:
 #   COURTSIDE_URL         the deployed base URL, e.g. https://courtside-abc123-uc.a.run.app
 #   COURTSIDE_CRON_TOKEN  the same value as the server's FBB_CRON_TOKEN
-#
-# This repo is private, so runs draw from the 2,000 free Actions minutes per month.
-# Every 3 hours is 8 runs/day at ~1 billed minute each, about 240 minutes/month.
 
 on:
   schedule:

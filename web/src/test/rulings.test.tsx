@@ -146,6 +146,21 @@ describe("the admin dashboard", () => {
     expect(screen.getByText("favors Team 1")).toBeInTheDocument();
     expect(screen.getByText(/A Guy projects far more than B Guy/)).toBeInTheDocument();
     expect(screen.getByText(/posted by Sam/)).toBeInTheDocument();
+    expect(screen.queryByText("Chance it helps")).not.toBeInTheDocument(); // scored before 7.4
+  });
+
+  it("shows the grade and the chance it helps when the numbers have them", async () => {
+    const sides: RulingSide[] = [
+      { ...side(1, 0.21, "advantageous"), grade: "moderate win", p_gain: 0.78, unit: "categories" },
+      { ...side(2, -0.2, "disadvantageous"), grade: "moderate loss", p_gain: 0.22, unit: "categories" },
+    ];
+    serve({ reach: "league", trades: [row({ numbers: numbers({ sides }) })] });
+    show(<AdminPage />);
+    expect(await screen.findByText("moderate win")).toBeInTheDocument();
+    expect(screen.queryByText("advantageous")).not.toBeInTheDocument();
+    const [, first] = screen.getAllByRole("row");
+    expect(within(first!).getByText("+0.21")).toBeInTheDocument();
+    expect(within(first!).getByText("78%")).toBeInTheDocument();
   });
 
   it("says a ruling can't change anything on ESPN, and who it reaches", async () => {

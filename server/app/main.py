@@ -10,12 +10,13 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from .config import get_settings
 from .db import SessionLocal, init_db
@@ -27,6 +28,7 @@ from .security import decode_token
 from .services.sync import INTERRUPTED
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -80,6 +82,16 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().origins(), allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(LocalHostOnly)  # added last, so it runs first
+
+
+@app.exception_handler(IntegrityError)
+async def saved_at_once(request: Request, exc: IntegrityError) -> JSONResponse:
+    """Two people adding the same thing at the same moment, such as the first adjustment to a player: each found
+    nothing there yet, and the database kept only one."""
+    said = str(exc.orig).partition("\n")[0]  # Postgres goes on with the values themselves, such as an e-mail address
+    log.warning("%s %s met another change: %s", request.method, request.url.path, said)
+    return JSONResponse({"detail": "Someone else changed this at the same moment. Try again."}, status_code=409)
+
 
 for r in (auth.router, leagues.router, analysis.router, matchups.router, trades.router, rulings.router, meta.router,
           cron.router, ai.router):

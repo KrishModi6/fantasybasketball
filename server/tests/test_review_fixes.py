@@ -3,36 +3,47 @@ refreshes that got stuck, the trade evaluator's shared caches, and the desktop e
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
+import time as clock
 import uuid
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time, timedelta, timezone
 
 import httpx
 import numpy as np
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.exc import IntegrityError
 
 import fbb.strength as S
 from app.config import get_settings
 from app.db import SessionLocal
-from app.main import app
-from app.orm import Activity, League, LeagueMember, Snapshot, User
+from app.main import app, saved_at_once
+from app.orm import Activity, League, LeagueMember, PlayerOverrideRow, Snapshot, User
+from app.routers import leagues as leagues_router
+from app.schemas import EspnConfig, SharedLeague
 from app.security import create_token, encrypt_json
 from app.services import sync
-from app.services.analysis import pack_snapshot
+from app.services.analysis import _counts_from, get_analysis, latest_snapshot_row, pack_snapshot, unpack_snapshot
 from factories import make_snapshot
 from fbb.connectors import espn
 from fbb.connectors.base import ConnectorError
 from fbb.connectors.fileimport import parse_upload
+from fbb.boxscore import EVENTS
 from fbb.context import AnalysisContext
+from fbb.improve import streaming_moves
 from fbb.matchup_sim import MatchupSimulator
 from fbb.models import Matchup, ScoringSettings
-from fbb.projections import INJURY_DEFAULT_GAMES, ProjectionEngine
+from fbb.projections import ProjectionEngine
+from fbb.rosters import SeasonRoster
 from fbb.schedule import build_matchup_periods
 from fbb.strength import MatchupModel, league_bracket, league_strength, simulate_season, team_windows
 from fbb.trades import TradeEvaluator
+from fbb.xfp import EASTERN
 
 
 def _ctx(snap) -> AnalysisContext:
@@ -223,7 +234,7 @@ def test_a_player_gets_at_most_one_double_double_a_game():
     days = ctx.matchup_days(2)
     players, plans = sim._plan([pid], days, set())
     totals = sim._simulate_team(players, plans, 4000)[0]
-    dd = totals[:, 9 + 2]  # EVENTS: ..., "TO", "DD", "TD", "PF"
+    dd = totals[:, EVENTS.index("DD")]
     games = sum(1 for d in days if ctx.p_play(pid).get(d, 0) > 0)
     assert dd.max() <= games
     assert dd.mean() == pytest.approx(0.9 * sum(ctx.p_play(pid).get(d, 0) for d in days), rel=0.08)
@@ -239,16 +250,18 @@ def test_a_past_return_date_doesnt_clear_an_out_player():
     p = snap.players["1"]
     p.injury_status = "OUT"
 
-    def games_out(return_date) -> float:
+    def back(return_date) -> list[float]:
         p.expected_return = return_date
-        return ProjectionEngine(snap, model=None).project_all()["1"].games_out
+        return ProjectionEngine(snap, model=None).project_all()["1"].chance_back
 
-    assert games_out(today - timedelta(days=3)) == INJURY_DEFAULT_GAMES["OUT"]  # it used to be 0: back already
-    assert games_out(today) == 0.0  # expected back today
-    week_away = games_out(today + timedelta(days=7))
-    assert week_away == snap.schedule.team_games_between(p.pro_team, 20, 26)
+    undated = back(None)
+    assert 0 < undated[0] < 0.6  # he hasn't played this season: a long absence so far
+    assert back(today - timedelta(days=3)) == undated  # it used to be 0 games out: back already
+    assert back(today) == undated
+    week_away = snap.schedule.team_games_between(p.pro_team, 20, 26)
+    assert back(today + timedelta(days=7)).count(0.0) == week_away
     p.injury_note = "Expected to miss 6-8 weeks"
-    assert games_out(today - timedelta(days=3)) > 20  # with a stale date, the note still counts
+    assert back(today - timedelta(days=3)).count(0.0) > 20  # with a stale date, the note still counts
 
 
 # ---- trade evaluator: one cache, many threads ---------------------------------------------------------
@@ -259,14 +272,14 @@ def test_the_trade_evaluators_window_cache_survives_concurrent_searches(monkeypa
     ctx = _ctx(snap)
     ev = TradeEvaluator(ctx)
     monkeypatch.setattr(TradeEvaluator, "WINDOW_CACHE", 3)  # constant eviction: the old cache raised KeyError
-    rosters = [ctx.team_roster(t)[:k] for t in (1, 2, 3, 4) for k in (5, 6, 7)]
+    rosters = [SeasonRoster(ctx.team_roster(t)[:k]) for t in (1, 2, 3, 4) for k in (5, 6, 7)]
     errors: list[BaseException] = []
 
     def search(offset: int) -> None:
         try:
             for i in range(60):
-                roster = rosters[(i + offset) % len(rosters)]
-                assert ev._window(1, roster).mean == pytest.approx(ctx.project_window(roster, team_id=1).mean)
+                r = rosters[(i + offset) % len(rosters)]
+                assert ev._window(1, r).mean == pytest.approx(ctx.project_window(r.roster, team_id=1).mean)
         except BaseException as exc:  # noqa: BLE001 - reported below, in the test's own thread
             errors.append(exc)
 
@@ -597,6 +610,150 @@ def test_the_league_creator_cant_be_demoted(client):
     assert client.patch(f"/api/leagues/{league_id}/members/{user_id}", json={"role": "owner"}, headers=auth).status_code == 200
 
 
+def _members(client, league_id: str, auth: dict) -> list[int | None]:
+    return [m["team_id"] for m in client.get(f"/api/leagues/{league_id}/members", headers=auth).json()]
+
+
+def test_two_people_cant_claim_the_same_team_at_the_same_moment(client):
+    people = [_user(f"Person {i}") for i in range(4)]
+    league_id, owner = _league(people[0][0]), people[0][1]
+    with SessionLocal() as db:
+        db.add_all(LeagueMember(league_id=league_id, user_id=u, role="member") for u, _ in people[1:])
+        db.commit()
+
+    def slowly(session):  # time for everyone to have looked before the first is saved
+        clock.sleep(0.05)
+
+    event.listen(SessionLocal, "before_commit", slowly)
+    try:
+        with ThreadPoolExecutor(len(people)) as pool:
+            answers = list(pool.map(lambda who: client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 2},
+                                                            headers=who[1]).status_code, people))
+    finally:
+        event.remove(SessionLocal, "before_commit", slowly)
+    assert sorted(answers) == [200, 409, 409, 409]
+    assert sorted(_members(client, league_id, owner), key=str) == [2, None, None, None]
+
+
+def test_a_team_that_isnt_in_the_league_cant_be_claimed(client):
+    owner_id, owner = _user("Owner")
+    member_id, member = _user("Member")
+    league_id = _league(owner_id)
+    code = client.post(f"/api/leagues/{league_id}/invites", json={}, headers=owner).json()["code"]
+    assert client.post(f"/api/invites/{code}/accept", json={"team_id": 99}, headers=member).status_code == 200  # in, with no team
+    assert client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 99}, headers=member).status_code == 404
+    assert client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 99}, headers=owner).status_code == 404
+    assert _members(client, league_id, owner) == [None, None]
+    assert client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 2}, headers=owner).status_code == 200
+    assert _members(client, league_id, owner) == [None, 2]
+
+
+def _with_a_member(client, source: str = "demo") -> tuple[str, dict, dict, str]:
+    """A league with an owner and one member, both without a team: its id, their sign-ins and the member's id."""
+    (owner_id, owner), (member_id, member) = _user("Owner"), _user("Member")
+    league_id = _league(owner_id, source)
+    with SessionLocal() as db:
+        db.add(LeagueMember(league_id=league_id, user_id=member_id, role="member"))
+        db.commit()
+    return league_id, owner, member, member_id
+
+
+def test_the_owner_can_take_a_members_team_away(client):
+    league_id, owner, _, member_id = _with_a_member(client)
+    url = f"/api/leagues/{league_id}/members/{member_id}"
+    for body, team in (({"team_id": 2}, 2), ({"role": "member"}, 2), ({"team_id": None}, None)):  # only "team_id" moves it
+        assert client.patch(url, json=body, headers=owner).status_code == 200
+        assert _members(client, league_id, owner) == [None, team]
+
+
+def test_giving_away_a_team_its_holder_claimed_a_moment_ago(client, monkeypatch):
+    league_id, owner, _, member_id = _with_a_member(client)
+    is_team = leagues_router._is_team
+
+    def meanwhile(*args):  # the owner claims it in another window, after this request has read who has which team
+        with SessionLocal() as db:
+            db.scalar(select(LeagueMember).where(LeagueMember.league_id == league_id, LeagueMember.role == "owner")).team_id = 2
+            db.commit()
+        return is_team(*args)
+
+    monkeypatch.setattr(leagues_router, "_is_team", meanwhile)
+    r = client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 2}, headers=owner)
+    assert r.status_code == 200 and _members(client, league_id, owner) == [None, 2]
+
+
+def test_a_league_code_doesnt_give_out_a_team_somebody_has(client):
+    league_id, owner, member, _ = _with_a_member(client, "espn")
+    code = leagues_router._pack_code(SharedLeague(source="espn", name="Test", season=2027, espn=EspnConfig(league_id="1"),
+                                                  team_id=2))
+    assert client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 2}, headers=owner).status_code == 200
+    r = client.post("/api/join-code", json={"code": code}, headers=member)
+    assert r.status_code == 201 and r.json()["id"] == league_id  # they're in it already, so it only opens
+    assert _members(client, league_id, owner) == [2, None]
+
+
+def test_a_refresh_and_a_claim_cant_both_give_out_a_team(client, monkeypatch):
+    """Matching the ESPN login to its team is a claim like any other."""
+    snap = make_snapshot()
+    snap.teams[1].owner_ids = ["{ABCDEF12}"]
+
+    def matched(league_id: str, before_saving=lambda: None) -> None:
+        with SessionLocal() as db:
+            lg = db.get(League, league_id)
+            lg.connector_config = encrypt_json({"league_id": "1", "espn_s2": "x", "swid": "{ABCDEF12}"})
+            db.commit()
+            sync.claim_own_team(db, lg, snap)
+            before_saving()
+            db.commit()
+
+    league_id, owner, member, _ = _with_a_member(client, "espn")
+    url = f"/api/leagues/{league_id}/members/me/team"
+    with ThreadPoolExecutor(1) as pool:
+        claims = []
+
+        def claim():
+            claims.append(pool.submit(client.post, url, json={"team_id": 2}, headers=member))
+            clock.sleep(0.3)  # long enough to have looked
+
+        matched(league_id, claim)
+        assert claims[0].result().status_code == 409
+    assert _members(client, league_id, owner) == [2, None]
+
+    league_id, owner, _, _ = _with_a_member(client, "espn")
+    look = sync.claimed_by_another
+
+    def meanwhile(*args):  # the owner picks another team while the refresh is looking
+        client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 3}, headers=owner)
+        return look(*args)
+
+    monkeypatch.setattr(sync, "claimed_by_another", meanwhile)
+    matched(league_id)
+    assert _members(client, league_id, owner) == [3, None]
+
+
+def test_a_clash_doesnt_write_what_was_saved_to_the_log(caplog):
+    said = Exception('duplicate key value violates unique constraint "users_email_key"\nDETAIL:  Key (email)=(me@example.com) exists.')
+    request = Request({"type": "http", "method": "POST", "path": "/api/auth/register", "headers": []})
+    assert asyncio.run(saved_at_once(request, IntegrityError("INSERT", {}, said))).status_code == 409
+    assert "users_email_key" in caplog.text and "me@example.com" not in caplog.text
+
+
+def test_adjusting_a_player_somebody_else_just_adjusted_says_so(client):
+    user_id, auth = _user()
+    league_id = _league(user_id)
+
+    def first(session, *_):  # someone else's save lands after this one has looked and before it's written
+        with SessionLocal() as db:
+            db.add(PlayerOverrideRow(league_id=league_id, player_id="1", minutes_pct=0.05, note="theirs", created_by=user_id))
+            db.commit()
+
+    event.listen(SessionLocal, "before_flush", first, once=True)
+    url = f"/api/leagues/{league_id}/players/1/override"
+    r = client.put(url, json={"minutes_pct": 0.1, "note": "mine"}, headers=auth)
+    assert r.status_code == 409 and "same moment" in r.json()["detail"]
+    assert client.put(url, json={"minutes_pct": 0.1, "note": "mine"}, headers=auth).status_code == 200
+    assert client.get(f"/api/leagues/{league_id}/players/1", headers=auth).json()["override"]["note"] == "mine"
+
+
 def test_trade_suggestions_refuse_a_partner_outside_the_league(client):
     user_id, auth = _user()
     league_id = _league(user_id)
@@ -618,3 +775,159 @@ def test_a_league_file_keeps_its_schedule_settings_and_says_what_is_wrong():
     for teams in (["Team A"], [{"name": "A", "players": "Jokic"}], [{"name": "A", "players": [{}]}]):
         with pytest.raises(ConnectorError):
             parse_upload("league.json", json.dumps({"teams": teams}).encode())
+
+
+# ---- a member's word on an injury --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("clock,later", [(time(17), 0), (time(20), 1), (time(23, 30), 1)])
+def test_a_game_already_under_way_isnt_one_he_misses(clock, later):
+    """He gets hurt tonight and is marked out tonight: the games to miss start with his team's next one."""
+    snap = make_snapshot()
+    team = snap.players["1"].pro_team
+    day = next(d for d, teams in sorted(snap.schedule.games.items()) if team in teams)
+    on = lambda t: datetime.combine(snap.schedule.period_dates[day], t, EASTERN)  # noqa: E731
+    snap.schedule.team_tips = {day: {team: on(time(19, 30))}}
+    assert _counts_from(snap, "1", on(clock).astimezone(timezone.utc)) == day + later
+
+
+def test_games_out_count_down_and_saving_again_goes_on_from_there(client):
+    snap = make_snapshot()
+    today = datetime.now(EASTERN).date()
+    snap.schedule.period_dates = {d: today + timedelta(days=d - 20) for d in snap.schedule.period_dates}
+    snap.current_period, snap.current_matchup_period = 20, 3
+    user_id, auth = _user()
+    league_id = _league(user_id, snap=snap)
+    url = f"/api/leagues/{league_id}/players/1"
+
+    def saved(**body) -> None:
+        assert client.put(f"{url}/override", json=body, headers=auth).status_code == 200
+
+    def shown() -> int | None:
+        return client.get(url, headers=auth).json()["override"]["out_games"]
+
+    saved(out_games=6)
+    assert shown() == 6
+    with SessionLocal() as db:  # as if it had been saved five days ago
+        row = db.scalar(select(PlayerOverrideRow).where(PlayerOverrideRow.league_id == league_id))
+        row.updated_at = datetime.now(timezone.utc) - timedelta(days=5)
+        db.commit()
+    left = 6 - snap.schedule.team_games_between(snap.players["1"].pro_team, 15, 19)
+    assert 0 < left < 6 and shown() == left
+    # The page sends back the number it shows, so a new note doesn't start the count over.
+    saved(out_games=left, note="Still in a walking boot.")
+    assert shown() == left
+    assert client.get(url, headers=auth).json()["games_out"] == left
+
+
+# ---- finding a player by name ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("typed,name", [
+    ("jokic", "Nikola Joki\u0107"), ("Joki\u0107", "Nikola Joki\u0107"), ("deaaron", "De'Aaron Fox"),
+    ("de\u2019aaron f", "De'Aaron Fox"), ("karl anthony", "Karl-Anthony Towns"), ("pj wash", "P.J. Washington"),
+])
+def test_a_name_can_be_typed_the_easy_way(client, typed, name):
+    snap = make_snapshot()
+    for pid, full in zip(("1", "2", "3", "4"), ("Nikola Joki\u0107", "De'Aaron Fox", "Karl-Anthony Towns", "P.J. Washington")):
+        snap.players[pid].name = full
+    user_id, auth = _user()
+    r = client.get(f"/api/leagues/{_league(user_id, snap=snap)}/players", params={"q": typed}, headers=auth)
+    assert [p["name"] for p in r.json()["players"]] == [name]
+
+
+# ---- after the trade deadline ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("days,closed", [(1, False), (-1, True)])
+def test_the_trade_finders_say_when_the_deadline_has_passed(client, days, closed):
+    snap = make_snapshot()
+    snap.fetched_at = datetime(2027, 2, 1, tzinfo=timezone.utc)
+    snap.settings.trade_deadline = snap.fetched_at + timedelta(days=days)
+    user_id, auth = _user()
+    base = f"/api/leagues/{_league(user_id, snap=snap)}/trades"
+    for path in ("suggestions?team_id=1&sizes=1-1", "offers?team_id=1&target=9&give=1", "asks?team_id=1&player=1&get=1",
+                 "three-team?team_id=1"):
+        assert client.get(f"{base}/{path}", headers=auth).json()["closed"] is closed, path
+    body = {"team_a": 1, "team_b": 2, "a_gives": ["1"], "b_gives": ["9"]}
+    assert client.post(f"{base}/evaluate", json=body, headers=auth).json()["closed"] is closed
+
+
+# ---- scoring edited while a refresh is running -------------------------------------------------------
+
+
+def test_scoring_saved_during_a_refresh_is_kept(client, monkeypatch):
+    user_id, auth = _user()
+    league_id = _league(user_id)
+
+    class _Slow(_Connector):
+        def fetch_snapshot(self):  # the owner saves new scoring while the league downloads
+            body = {"kind": "points", "points": {"PTS": 3}}
+            assert client.put(f"/api/leagues/{league_id}/settings", json=body, headers=auth).status_code == 200
+            return super().fetch_snapshot()
+
+    _quiet_sync(monkeypatch, _Slow())
+    sync.run_sync(league_id)
+    assert _status(league_id)[0] == "ok"
+    assert _scoring(league_id) == {"PTS": 3.0}
+
+
+def _scoring(league_id: str) -> dict:
+    with SessionLocal() as db:
+        return unpack_snapshot(latest_snapshot_row(db, league_id).data).settings.scoring.points
+
+
+@pytest.mark.parametrize("source", ["demo", "file"])
+def test_scoring_saved_during_a_refreshs_last_downloads_is_kept(client, monkeypatch, source):
+    user_id, auth = _user()
+    league_id = _league(user_id, source=source)
+    _quiet_sync(monkeypatch, _Connector())
+
+    def tracking(*_args, **_kwargs):  # downloaded after the league itself
+        body = {"kind": "points", "points": {"PTS": 4.5}}
+        assert client.put(f"/api/leagues/{league_id}/settings", json=body, headers=auth).status_code == 200
+
+    monkeypatch.setattr(sync, "attach_tracking", tracking)
+    sync.run_sync(league_id)
+    assert _status(league_id)[0] == "ok" and _scoring(league_id) == {"PTS": 4.5}
+
+
+def test_scoring_edited_in_a_league_from_a_full_file_stays(client, monkeypatch):
+    """The file holds a whole league, with its own scoring, which came back with every refresh."""
+    user_id, auth = _user()
+    spec = {"snapshot": json.loads(make_snapshot().model_dump_json())}
+    league_id = _league(user_id, source="file")
+    with SessionLocal() as db:
+        db.get(League, league_id).connector_config = encrypt_json({"spec": spec})
+        db.commit()
+        connector = sync.build_connector(db.get(League, league_id))
+    body = {"kind": "points", "points": {"PTS": 2}, "roster_slots": {"PG": 1, "UT": 3, "BE": 3, "IR": 1}}
+    assert client.put(f"/api/leagues/{league_id}/settings", json=body, headers=auth).status_code == 200
+    _quiet_sync(monkeypatch, connector)
+    sync.run_sync(league_id)
+    assert _status(league_id)[0] == "ok" and _scoring(league_id) == {"PTS": 2.0}
+    with SessionLocal() as db:
+        assert unpack_snapshot(latest_snapshot_row(db, league_id).data).settings.roster_slots == body["roster_slots"]
+
+
+def test_pickups_for_a_matchup_leave_out_the_players_unchecked(client):
+    """The odds changed when a player was unchecked, but the pickups below them stayed as if he played."""
+    snap = make_snapshot()
+    user_id, auth = _user()
+    league_id = _league(user_id, snap=snap)
+    url = f"/api/leagues/{league_id}/matchups/simulate"
+    out = [e.player_id for e in snap.team(1).roster[:4]]
+    with SessionLocal() as db:
+        ctx = get_analysis(db, db.get(League, league_id)).ctx
+
+    def shown(exclude: list[str]) -> list[tuple[str, float]]:
+        body = {"team_a": 1, "team_b": 2, "matchup_period": 2, "exclude": exclude}
+        r = client.post(url, json=body, headers=auth).json()
+        return [(m["add"], round(m["win_prob_gain"], 9)) for m in r["teams"][0]["opportunities"]]
+
+    moves = lambda **kw: [(m["add"], round(m["win_prob_gain"], 9)) for m in streaming_moves(  # noqa: E731
+        ctx, 1, limit=3, mp=2, opponent=2, plan=False, **kw)["moves"]]
+    assert shown([]) == moves() and shown(out) == moves(sits=out) and shown(out) != shown([])
+    days = ctx.matchup_days(2)
+    rest = [p for p in ctx.team_roster(1) if p not in out]
+    assert ctx.project_window(ctx.team_roster(1), days, sits=out).mean == pytest.approx(ctx.project_window(rest, days).mean)

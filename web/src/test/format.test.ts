@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
-  count, fmt1, luckNote, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, signed, signedPct, syncFailedText, syncLabel, untilTime,
+  count, fmt1, luckNote, nearLabel, ordinal, outNote, pct, pctRest, powerMix, projRecord, projRecordNote, record, signed, signedPct, syncFailedText, syncLabel, untilTime,
+  verdictTone,
 } from "../lib/format";
+
+describe("outNote", () => {
+  it("counts the games an injured player should miss, and says when he's done for the season", () => {
+    expect(outNote({ games_out: 6.4, ros_games: 30 })).toBe("out ~6g");
+    expect(outNote({ games_out: 53, ros_games: 0 })).toBe("out for the season");
+    expect(outNote({ games_out: 0.5, ros_games: 40 })).toBeUndefined();
+  });
+});
 
 describe("refresh status", () => {
   const now = Date.parse("2026-11-16T22:00:00Z");
@@ -36,6 +45,7 @@ describe("format", () => {
   });
   it("formats percentages and records", () => {
     expect(pct(0.256)).toBe("26%");
+    for (const x of [0, 0.045, 0.155, 0.5, 0.845, 0.996, 1]) expect(parseInt(pct(x)) + parseInt(pctRest(x))).toBe(100);
     expect(signedPct(-0.0123)).toBe("−1.2%");
     expect(record(7, 3)).toBe("7–3");
     expect(record(7, 3, 1)).toBe("7–3–1");
@@ -65,6 +75,11 @@ describe("format", () => {
   it("names the weeks ahead and a rank", () => {
     expect([nearLabel(3), nearLabel(1), nearLabel(undefined)]).toEqual(["Next 3 weeks", "This week", "Next 3 weeks"]);
     expect([1, 2, 3, 4, 11, 12, 21].map(ordinal)).toEqual(["1st", "2nd", "3rd", "4th", "11th", "12th", "21st"]);
+  });
+  it("colours a trade's grade, and the plain verdict of an older one", () => {
+    expect(["strong win", "moderate win", "slight advantage", "advantageous"].map(verdictTone)).toEqual(["up", "up", "up", "up"]);
+    expect(["strong loss", "moderate loss", "slight disadvantage", "disadvantageous"].map(verdictTone)).toEqual(["down", "down", "down", "down"]);
+    expect(["fair", "neutral", null].map(verdictTone)).toEqual([undefined, undefined, undefined]);
   });
   it("counts with a plural", () => {
     expect(count(1, "team")).toBe("1 team");

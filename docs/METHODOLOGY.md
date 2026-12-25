@@ -4,6 +4,36 @@ Courtside answers three questions: *how good is each player for the rest of the 
 
 The live version of this page (with the current model's numbers) is in the app under **Methodology**. The raw figures are in `server/data/model/metrics.json`.
 
+### Which calculation feeds which page
+
+Each number is worked out in one place and shared, so two pages can't disagree about it.
+
+```
+ESPN / file import ─► connectors ─► snapshot (players, rosters, schedule, settings, live scores)
+NBA.com tracking, bios ─► xfp.py, enrich.py ─┐
+                                             ▼
+projections.py      a player's level: preseason blend + this season, availability, games out
+        │
+        ▼
+context.py          a player on a day: chance he plays × form (first games, returns, teammates out)
+        │
+        ├─► boxscore.py      one game as random box-score events: spread, categories, covariances
+        ├─► valuation.py     rest-of-season value, VORP, G-scores ─► Players
+        ▼
+context.project_window       a roster's best daily lineups ─► a week's mean and spread
+        │
+        ├─ as rostered ─► Team page, lineup, add/drop and streaming (improve.py), this week's matchup (matchup_sim.py)
+        ▼
+rosters.py          the rest of the season: streamers and open spots count as a typical pickup
+        │
+        ├─► strength.py      win odds, power rankings, playoff and title odds ─► Rankings, Overview, Matchups list
+        ├─► matchup_sim.py   a later week's matchup ─► Matchups
+        ├─► improve.py       what dropping a player costs, a later week's pickups ─► Team page (Improve), Matchups
+        └─► trades.py        each side's change, its spread (uncertainty.py), the verdict ─► Trades
+```
+
+The AI assistant reads the same numbers through `server/app/services/ai_tools.py` and does no projecting of its own.
+
 ---
 
 ## 1. Player projections
@@ -68,7 +98,18 @@ rate = (K · preseason_rate + Σ w_g · stat_g) / (K + Σ w_g · minutes_g)
 
 - `w_g = 0.5^(games_ago / 25)` is the exponential recency weight.
 - Early in a season the sum also includes the player's **last 10 games of last season** (ESPN returns each player's last 20 team games, which reach back across the summer), behind this season's games and at a quarter of the weight: `w_g = 0.25 · 0.5^(games_ago / 25)`. Those games are already part of last season's line in the preseason projection, hence the discount. They fade out as this season's games pile up.
-- From a player's **15th game** this season, last season stops counting: `K` is 0 and last season's games drop out, so rates, minutes per game and game-to-game volatility come from this season's games alone (still recency-weighted). The preseason projection is built from last season's stats, so it drops out too. Availability (share of games played) still comes from the preseason projection. This is a product choice, not the most accurate setting: in the recency backtest below it raised the error at 15 games from 4.11 to 4.86 FP/G (2025‑26) and from 3.61 to 4.38 (2024‑25), and at 35 games by 3-4%.
+- The preseason projection fades as games add up and never drops out. Until 7.4, last season stopped counting at a player's **15th game**. That rule was wrong: on the same players it made rest-of-season projections worse in all three seasons, most of all right after the 15th game, when a player's whole projection came to rest on 15 games.
+
+  | FP/G error, rest of season | 2023‑24 | 2024‑25 | 2025‑26 |
+  |---|---|---|---|
+  | All checkpoints: 15-game rule | 4.17 | 3.89 | 4.43 |
+  | All checkpoints: **no cutoff (now)** | **3.94** | **3.68** | **4.17** |
+  | After 15 games: 15-game rule | 4.68 | 4.35 | 4.84 |
+  | After 15 games: **no cutoff (now)** | **3.94** | **3.47** | **3.82** |
+
+  The tests in §1.5.2 ran before 7.4 with that rule on, so the rest-of-season errors they quote are higher than these.
+
+  Fading old games faster, or trusting the preseason more, did no better overall.
 - `K` is the **prior strength in minutes**, estimated per stat from the ensemble's own backtest errors by method of moments: `K = mean_rate / (Var(actual − projected) − φ · E[rate / minutes])`.
 - φ is the measured overdispersion of game counts relative to Poisson (from 2025‑26 game logs).
 - Established players, with more weighted history, get a stronger prior than young or low-minute players.
@@ -84,9 +125,9 @@ rate = (K · preseason_rate + Σ w_g · stat_g) / (K + Σ w_g · minutes_g)
 
 Steals need about 3× more minutes than rebounds before this season's sample dominates. Minutes per game update faster: 8 games of prior weight with a 10-game half-life, because roles change. A player's minutes in his first games of a season, and in his first games back from an absence, count scaled back up by the opening and return dips (§1.5.2, the opening dip deeper for a rookie and for a second-year player in a small role), so a short first week doesn't lower his level.
 
-How quickly old evidence fades is tested, not assumed. `scripts/backtest_recency.py` replays every game of 2024-25 and 2025-26: each player starts from the preseason projection the app would have made (ML refit on earlier seasons only), sees the closing games of the season before, takes in his first 0 to 35 games, and is scored on his rest-of-season FP/G. Fading faster (12- and 5-game half-lives) was about 0.4-0.5% less accurate, and no recency weighting was 0.9-2.3% less accurate. Adding last season's last 10 games at a quarter weight cut the error by 0.8% overall and 1.1% over a player's first 0-3 games (2025‑26: 4.51 → 4.45 FP/G; 2024‑25: 3.87 → 3.86). Half weight, or all 20 games, did better in 2025‑26 but worse in 2024‑25.
+How quickly old evidence fades is tested, not assumed. `scripts/backtest_recency.py` replays every game of 2024-25 and 2025-26: each player starts from the preseason projection the app would have made (ML refit on earlier seasons only), sees the closing games of the season before, takes in his first 0 to 35 games, and is scored on his rest-of-season FP/G. Fading faster (12- and 5-game half-lives) was 0.7-0.8% less accurate, and no recency weighting 0.7-2.7% less accurate. Adding last season's last 10 games at a quarter weight cut the error by 1.3% in 2025‑26 (4.23 → 4.17 FP/G, and by 2% over a player's first 0-3 games) and by 0.1% in 2024‑25 (3.683 → 3.680). Half weight did better in 2025‑26 but worse in 2024‑25, and all 20 games did worse in both.
 
-Game-to-game volatility of fantasy points is the player's recent standard deviation, shrunk toward the population coefficient of variation (0.51, measured).
+Game-to-game volatility of fantasy points is the player's recent standard deviation, shrunk (20 games of prior weight) toward what is usual at his level: 10.2 + 0.11 × FP/G in ESPN default points, scaled to your league's scoring. That's about 11 for a 10-point player and 16 for a 50-point one. A constant share of the average, used until 7.4, said 26 for the latter.
 
 ### 1.5.1 Expected fantasy points (xFP)
 
@@ -103,17 +144,17 @@ NFL Next Gen Stats, F1 Insights and the NBA's own Inside the Game stats (all bui
 
 "His" rate means his last two seasons (the older one at half weight), shrunk toward the league rate by a pseudo-count of opportunities (400 shots, 300 threes, 150 free throws, 200 potential assists, 300 rebound chances, 120 deflections, 300 contests), so a rookie converts at the league rate. Like the shot model, those rates are then scaled so the whole league's expected free throws, assists, rebounds, steals and blocks add up to what happened this season (`calibrate_lines`). NBA.com's counts drift between seasons: rebounds per rebound chance held near 0.58 for years, climbed to 0.70 during 2025‑26 and are back near 0.53, which, unscaled, made every player's rebounds look 27% unlucky and pushed rebound projections up. That drift is nobody's luck. On each season's unseen shots, the shot model beats league FG% by zone (log loss 0.636 vs 0.658).
 
-During the season, before the update in 1.5, this season's makes, assists, rebounds, steals and blocks move part of the way from what happened toward expected. Attempts, minutes and turnovers stay as they happened. The weights are fitted by `scripts/backtest_xfp.py`: FG 0.70, 3P 1.00, FT 0.90, AST 0.50, REB 0.95, STL 0.75, BLK 0.25. A weight of 1 means only the opportunities count. Threes and rebounds are almost all opportunity; blocks are mostly skill.
+During the season, before the update in 1.5, this season's makes, assists, rebounds, steals and blocks move part of the way from what happened toward expected. Attempts, minutes and turnovers stay as they happened. The weights are fitted by `scripts/backtest_xfp.py`: FG 0.40, 3P 0.35, FT 0, AST 0.10, REB 1.00, STL 0.70, BLK 0. A weight of 1 means only the opportunities count, 0 only what happened. Rebounds and steals are mostly opportunity; free throws and blocks add nothing, and assists almost nothing, once the preseason projection stays in.
 
 The backtest replays 2023‑24, 2024‑25 and 2025‑26 at six points (7 to 91 days after opening night). Every player with 40+ games is projected the way the app would have done it at that date, and the projection is scored on his rest-of-season FP/G. Each season's weights are fitted on the other two seasons, and its shot model is trained on earlier seasons only:
 
-| Season | Without xFP | With xFP | Change | At day 42 |
-|---|---|---|---|---|
-| 2023‑24 | 4.25 FP/G | 4.15 | −2.5% | −4.5% |
-| 2024‑25 | 3.92 | 3.79 | −3.3% | −9.5% |
-| 2025‑26 | 4.41 | 4.27 | −3.2% | −5.0% |
+| Season | Without xFP | With xFP | Change |
+|---|---|---|---|
+| 2023‑24 | 4.045 FP/G | 4.023 | −0.5% |
+| 2024‑25 | 3.735 | 3.736 | 0.0% |
+| 2025‑26 | 4.179 | 4.152 | −0.7% |
 
-The gain is largest after a player's 15th game, when the preseason prior drops out and this season's sample stands alone. Across 5,033 player-dates, each FP/G a player ran above his xFP so far was followed by 0.83 FP/G less over the rest of the season. Of the players 3+ FP/G above xFP, 69% scored less the rest of the way (40% of all players did). Of those 3+ below, 79% scored more (60% of all players). The player list shows xFP/G and luck (FP/G minus xFP/G), and the AI assistant gets both. `scripts/xfp_report.py` prints this season's luck board.
+So xFP helps a little: 0.4% on average. The 2.5 to 3.3% this page used to report came from the 15-game rule. xFP was repairing projections that rested on 15 games of shooting luck; with the preseason projection kept in (§1.5) there is much less to repair, and the weights were fitted again for 7.4. The luck it measures is real, though: across 5,033 player-dates, each FP/G a player ran above his xFP so far was followed by 0.85 FP/G less over the rest of the season. Of the players 3+ FP/G above xFP, 70% scored less the rest of the way (40% of all players did). Of those 3+ below, 80% scored more (60% of all players). The player list shows xFP/G and luck (FP/G minus xFP/G), and the AI assistant gets both. `scripts/xfp_report.py` prints this season's luck board.
 
 stats.nba.com does not answer cloud hosts (AWS, Azure, GitHub Actions), so tracking is fetched during a league sync on the desktop app or a home server. Each sync downloads only days not already cached. Where NBA.com can't be reached, projections are what they were without xFP.
 
@@ -132,7 +173,7 @@ minutes × (1 − 0.07·e),  output per minute × (1 − 0.05·e),  e = exp(−(
 | Expected FP vs his level | 0.88 | 0.93 | 0.96 | 0.97 | 0.98 | 0.99 | 1.00 |
 
 - **Weekly windows, the matchup simulator and the daily lineup** (§3–5) scale each day's expected points by his factor for that game. The count starts from the games he has played, after any games he's expected to miss.
-- **The update (§1.5)** counts his first games' minutes scaled back up by the dip, so a slow start doesn't lower his level for the weeks after. Output per minute counts as it happened: scaling it up too raised projections once the preseason prior drops out (game 15) and made the 2025‑26 rest-of-season error worse (4.58 vs 4.57 FP/G).
+- **The update (§1.5)** counts his first games' minutes scaled back up by the dip, so a slow start doesn't lower his level for the weeks after. Output per minute counts as it happened: scaling it up too raised projections once the preseason projection dropped out (at game 15, until 7.4) and made the 2025‑26 rest-of-season error worse (4.58 vs 4.57 FP/G).
 - **Rest-of-season value** (§7) counts each game at its factor too: 0.3 games' worth of points over a season for most players, about 4 for a rookie on opening night (below).
 
 This changes the level of the first games, not how much weight the preseason projection gets. Giving the preseason projection less weight had already been tried, and it made rest-of-season projections less accurate.
@@ -379,20 +420,27 @@ When a team's best player sits, the others score more. In the 2022‑23 to 2025�
 
 `AnalysisContext.teammates` (fbb/context.py) turns that into a per‑day factor on each player's projection, multiplied into `form` with the opening and return dips, so lineups, the matchup simulator, rest‑of‑season values and add/drop advice all see it:
 
-- Each teammate *t* carries a share *s_t* of his team's output: his FP/G over the sum of the team's top 10.
+- Each teammate *t* carries a share *s_t* of his team's output: his FP/G over the sum of the team's top 10. For a player who shares his position the share counts for more: `s_t × (1 + 2 × overlap)`, where overlap is 1 at the same spot, ½ one spot over (PG and SG) and 0 from two spots on. When a center sits, the other center gets most of his minutes.
 - On day *d*, *t* sits with probability *q_t(d)* = 1 − his chance of playing (his injury status and games out, or the everyday chance of missing).
-- A player in a role of *m* minutes is projected at × (1 + 0.45 · r · Σ *s_t q_t(d)*) / (1 + 0.45 · r · Σ *s_t w_t(d)*), r = 24 / *m* (at most 2.5), the factor kept within 1/1.35 and 1.35.
-- *w_t(d)* is what his projection already holds of *t* sitting. From his own recent games: how often *t* sat in them, over his last games fading with a 10‑game half‑life, shrunk 40% toward *t*'s season miss rate. With nothing to go on, *t*'s everyday chance of sitting that day with any known absence taken out, worth 3 games. So a team with nobody hurt comes out even, a player is lifted on the days a teammate is expected out, and a player who has been filling in for a star is projected lower once the star is back, though not all the way, since fill‑ins keep part of the role.
+- A player in a role of *m* minutes is projected at × (1 + 0.60 · r · Σ *s_t q_t(d)*) / (1 + 0.60 · r · Σ *s_t w_t(d)*), with r = (24 / *m*)^2.5, at most 5, and the factor kept within ½ and 2. Small roles grow the most: a 14‑minute backup can double, a 34‑minute star can't.
+- *w_t(d)* is what his projection already holds of *t* sitting. From his own recent games: how often *t* sat in them, over his last games fading with a 10‑game half‑life, shrunk 40% toward *t*'s season miss rate. With nothing to go on, *t*'s everyday chance of sitting that day with any known absence taken out, worth 3 games. So a team with nobody hurt comes out even, a player is lifted on the days a teammate is expected out, and a player who has been filling in for a star is projected lower once the star is back.
+- Today's factor counts in full, because the injury report says who sits. A later day's counts 70%, because who sits then is itself a guess.
 
-Scored on `scripts/backtest_sims.py`'s weekly projections (weeks 1–19 of 2023‑24 to 2025‑26, 49,581 player‑games, each game projected as at the start of its week against what the player scored):
+`scripts/backtest_teammates.py` scores it on the 57,705 games that players with a real role played in 2023‑24 to 2025‑26, knowing who really sat that night. Fitted on the other two seasons instead, each season scores the same to 0.001.
 
-| Games | Projected / scored, before → after |
-|---|---|
-| A teammate out (factor above 1.03, 11,372 games) | 0.944 → 0.991 |
-| A teammate back (factor below 0.97, 3,952 games) | 1.036 → 0.981 |
-| All games | 0.988 → 0.998 |
+| | No factor | Before 7.4 | Now |
+|---|---|---|---|
+| Error per game (RMSE, FP) | 13.375 | 13.220 | **13.132** |
+| Scored / projected, 10–20% of the team's output out | 1.09 | 1.04 | **0.99** |
+| 20–30% out | 1.18 | 1.08 | **1.00** |
+| 30% or more out | 1.32 | 1.15 | **1.01** |
+| 10–20% out at his own position | 1.23 | 1.13 | **1.00** |
+| Players in 10–16 minute roles | 1.38 | 1.22 | **0.99** |
+| A teammate back | 0.90 | 0.95 | **1.00** |
 
-RMSE went 13.352 → 13.335 FP per game and mean absolute error 10.562 → 10.555, lower in each season (13.330 → 13.315, 13.363 → 13.356, 13.363 → 13.334) and in week 1, weeks 2–4 and weeks 5 on. Strengths 0.35–0.55, role powers 0.4–1.0 and a cap of 0.25 scored within 0.01 of it.
+The factor before 7.4 didn't know positions and gave small roles far too little. Projecting a whole week from its start, the full factor overshot, which is where the 70% comes from (0.6 to 0.7 had the lowest error in every season).
+
+**A player ruled out.** The factor only works if the app knows who is out. ESPN often fills in tomorrow as the return date of a player who is still out, and until 7.4 the app read that as healthy: he was projected with a 90% chance to play the next game, when players like him really played it about 20% of the time, and his teammates got no lift. The next section is how he's treated now.
 
 Tried and dropped:
 - **Letting a player's whole recent rate count.** Returns stayed at 0.962 of what fill‑ins scored: they keep more of the role than that assumes.
@@ -402,16 +450,67 @@ Tried and dropped:
 
 Unlike the team‑minutes budget the app dropped (section 1.6), which ran about 7% high because teammates' recent games already showed who absorbs an absence and it counted that again, the factor moves a player only by how far his teammates' expected absences differ from what his recent games already hold.
 
+### 1.5.4 When an injured player comes back
+
+ESPN's return date is the first day a player might be back, not the day he is. ESPN doesn't keep its old injury reports, but the Internet Archive has copies of the public page: 231 of them from January 2024 to December 2026, matched here with the games that followed. This is how often a player listed Out really played, when his date took in at least one of his team's games (7,615 listings):
+
+| | Before the date | 1st game after it | 2nd | 3rd | 5th | 10th |
+|---|---|---|---|---|---|---|
+| Played | 3% | 22% | 28% | 34% | 42% | 50% |
+
+So a listed player comes back gradually. The chance he's back by his team's *k*-th game, counted from the next one or from the first after the date, is
+
+```
+P(back by game k) = 1 / (1 + exp(−x))
+x = 0.33 + 0.77 ln k − 0.18 ln(1 + m) − 0.65 (when a date or a note puts games in between) + 1.6 / k (after a single missed game, with no date)
+```
+
+with *m* the games he has missed in a row. It never falls from one game to the next, and once he's back he plays at his usual availability (§1.5.5). A day-to-day player has his own numbers: 2.08, 0.37 and −0.75. The official injury note counts when it says longer than the date does (§1.6).
+
+Each season scored by the other seasons' fit, for players projected for 10+ minutes (11,701 Out listings, `scripts/backtest_returns.py`):
+
+| Whether he plays each of the next 10 games, Brier score | 2023‑24 | 2024‑25 | 2025‑26 | 2026‑27 so far |
+|---|---|---|---|---|
+| A fixed number of games: the date, else the note, else four | 0.1984 | 0.1957 | 0.1890 | 0.1726 |
+| **Coming back gradually** | **0.1485** | **0.1625** | **0.1551** | **0.1363** |
+
+Given a 31% chance to play a game, they played 33% of the time; given 50%, 52%; given 69%, 64%. Counted over the next 40 games, the fixed rule expected 2.8 games too many from each of them and the curve none. Day-to-day players barely change (0.2065 → 0.2031 in 2023‑24): they already play more often than not. Their very next game is called a little too hopefully (66% said, 57% played).
+
+Two numbers come out of it, and the app uses both:
+- **Likely out for** *n* games: his team's games until he's more likely back than not.
+- **What the absence costs:** the games he's expected to lose over the rest of the season, the sum of his chances of still being out. It's the larger one, because some absences run long. Every value counts it: rest-of-season points, trades, rankings and pickups.
+
+His first games back start lower (§1.5.2), spread over the games he could come back in. The matchup simulator draws one return for each run of the week, so in one run he plays from Tuesday on and in another he misses it all.
+
+### 1.5.5 How many games he'll play
+
+The share of his team's games a player is expected to play moves with the season. Past seasons say less about it than they seem to: a healthy regular projected for 50% went on to play 82% of the rest. So the preseason estimate is first pulled toward the average player's 73% (half the distance before the season, 90% of it a few games in), then counts as 90 team games beside the ones played so far:
+
+```
+share = (90 × estimate + games he played) / (90 + games his team played)
+```
+
+`scripts/backtest_availability.py`, each season held out in turn:
+
+| | 2023‑24 | 2024‑25 | 2025‑26 |
+|---|---|---|---|
+| Share of the rest really played, RMSE before | 0.246 | 0.231 | 0.250 |
+| **Now** | **0.209** | **0.213** | **0.215** |
+| Next 30 games, played or not, Brier before | 0.1433 | 0.1505 | 0.1577 |
+| **Now** | **0.1376** | **0.1495** | **0.1555** |
+
+A healthy player's next game was called at 93% and happened 93% of the time; his 30th at 76% and 75%.
+
 ### 1.6 Bounded adjustments (the "news" layer)
 
 Only structured signals change numbers, and each has a cap:
 
 | Signal | Effect | Bound |
 |---|---|---|
-| ESPN injury status / return date | Games missed only (rates untouched). Defaults: OUT 4 games, IR 12, suspension 3, day-to-day 0.5. A return date that has already passed is ignored: the default or the injury note applies | Never more than the team's games left |
-| Return-time phrase in the official injury note ("3-to-4 months", "season-ending") | Games missed only, used if longer than the default | Same |
-| New team since last season | Game-to-game uncertainty ×1.15; rates unchanged | — |
-| League override by a member (logged to the feed) | Minutes, optional games out | ±15% minutes |
+| ESPN injury status / return date | Games missed only (rates untouched). Out, on IR and day-to-day: a gradual return (§1.5.4). Without a return date, a suspension counts 3 games, doubtful 0.75 and questionable 0.4. A return date before his team's next game is ignored | Never more than the team's games left |
+| Return-time phrase in the official injury note ("out 3 to 4 months", "re-evaluated in two weeks", "season-ending") | Games missed only, for a player who is out or on IR, when it says longer than the return date does. A range counts as its middle, less the days since the note was written. Time he has already missed ("has missed the last two weeks") doesn't count | Same |
+| New team since last season | A note for his first 10 games; no number changes | none |
+| League override by a member (logged to the feed) | Minutes, optional games out: counted down as his team plays, and over once he plays | ±15% minutes |
 | **All minutes adjustments combined** | | **−20% / +15%** |
 
 Free-text news headlines are shown for context only and are never parsed into numbers.
@@ -456,12 +555,19 @@ Using them would leak in-season information into training and flatter ESPN, so t
 ## 3. Team strength
 
 1. **Daily lineups.** For every remaining day, the optimal legal lineup is solved exactly. A player's value doesn't depend on which slot he fills, so the startable sets form a transversal matroid. Greedy-by-value with Kuhn augmenting paths [7] is optimal, equivalent to the Hungarian method on the assignment problem but faster.
-2. **Weights.** Each player's lineup weight is expected fantasy points × probability of playing that day: 0 during an injury window, otherwise his availability. A healthy player's next games are more likely than that: the injuries that would keep him out are mostly on the report already. His chance of missing his next game is 30% of his season miss rate, and it climbs back to the season rate over about 9 team games (`exp(−games ahead / 9)`). In 2023‑24 to 2025‑26 game logs, healthy rotation players missed 8% of their next two games and 24% over a season. Players back from an injury keep the season rate. At the start of a season, with the injury report fresh from training camp, healthy players miss even less: 0.76–0.85 as often as the ramp says in their team's 2nd to 6th games, and as often from about the 7th. So in his team's *n*-th game of the season (0 = the opener) a healthy player's chance of missing is also scaled by `1 − 0.6 · exp(−n / 2)`: 0.40 at the opener, 0.78 in game 2, 0.92 in game 4. In 2026‑27 all 90 rostered players ESPN listed as active before their team's opener played it. The ramp alone expected 6.9 of them to sit; with the season-start factor, 2.8. Today, a game in progress counts only the minutes he hasn't played yet, and a finished game counts nothing: what he scored is already in the matchup total. Each NBA team's own tip-off time tells which games are over; older data with only the day's first and last tip-off can tell only once every game is.
+2. **Weights.** Each player's lineup weight is expected fantasy points × probability of playing that day: his availability, times the chance he's back by then if he's hurt (§1.5.4). A healthy player's next games are more likely than that: the injuries that would keep him out are mostly on the report already. His chance of missing his next game is 30% of his season miss rate, and it climbs back to the season rate over about 9 team games (`exp(−games ahead / 9)`). In 2023‑24 to 2025‑26 game logs, healthy rotation players missed 8% of their next two games and 24% over a season. Players back from an injury keep the season rate. At the start of a season, with the injury report fresh from training camp, healthy players miss even less: 0.76–0.85 as often as the ramp says in their team's 2nd to 6th games, and as often from about the 7th. So in his team's *n*-th game of the season (0 = the opener) a healthy player's chance of missing is also scaled by `1 − 0.6 · exp(−n / 2)`: 0.40 at the opener, 0.78 in game 2, 0.92 in game 4. In 2026‑27 all 90 rostered players ESPN listed as active before their team's opener played it. The ramp alone expected 6.9 of them to sit; with the season-start factor, 2.8. Today, a game in progress counts only the minutes he hasn't played yet, and a finished game counts nothing: what he scored is already in the matchup total. Each NBA team's own tip-off time tells which games are over; older data with only the day's first and last tip-off can tell only once every game is.
 3. **Depth.** When a starter sits, the best playing bench player fills the expected vacancy, so depth has value.
-4. **Roster limits and pickups.** A team holds its active slots plus one IR slot per injured player it can put there (OUT or IR, or already in its IR slot), and only while he's out. The day an IR player is back, a full team is a player over the limit, and its lowest-value player from then on is dropped. Without this, the returning player and everyone else played the rest of the season: a phantom extra player worth 35–50 points a week. A pickup plays from the day his waiver claim clears (ESPN's processing date, else the league's waiver period) and never in a game that has already tipped off. The player dropped for a waiver claim plays until it clears.
-5. **Weekly distribution.** Mean = sum of expected starts × FP/G, lower in a player's first games of the season and his first games back from an absence (§1.5.2). Variance = sum of `q·σ² + q(1−q)·μ²` over starts (game volatility plus play/no-play), plus two swings that last a whole week: each player's level (10% of his expected points that week, squared) and the whole roster's (6% of the team's expected total, squared). The roster's swing grows in over the season's first weeks, as `6% × (1 − exp(−g / 8))` with *g* the league's games per team so far: 0 in week 1, about 2% in week 2, 4% in week 4 and nearly the full 6% by week 8. Early in a season rosters don't run hot or cold together (§4, calibration). Games aren't independent within a week: role, form and the projection's own error carry over from one game to the next. Points leagues only. A sum of ~35 player-games is close to Normal.
-6. **Matchups.** `P(A beats B) = Φ((μA − μB) / √(σA² + σB²))`. The current week adds points already scored. Category leagues use Normal per-category totals (percentages via the delta method) and a Poisson-binomial count of categories won.
-7. **Power score.** `w × all-play win% so far + (1 − w) × projected all-play win%`, with `w = 0.5 × weeks played / regular-season weeks`. All-play is every team against every other team in the same week, ties as half a win, so both parts leave out schedule luck. There are two scores, which differ only in the weeks projected:
+4. **Roster limits and pickups.** A team holds its active slots plus one IR slot per injured player it can put there (OUT or IR, or already in its IR slot), and only while he's out. Once an IR player is back, a full team is a player over the limit, and its lowest-value player from then on goes. Nobody knows the day, so he goes by chance: on each day he counts for the chance that there's still room for him, which is the chance that the injured player isn't back yet (§1.5.4) or, from the next matchup on, that somebody else is hurt by then and has taken the IR slot. With more injured players than IR slots, each slot goes to whoever it gains the most: a long absence of a player worth having back. The others hold a roster spot like anyone else. Without this, the returning player and everyone else played the rest of the season: a phantom extra player worth 35–50 points a week. A pickup plays from the day his waiver claim clears (ESPN's processing date, else the league's waiver period) and never in a game that has already tipped off. The player dropped for a waiver claim plays until it clears.
+
+   **A game that has started stays where it is.** ESPN locks a player when his game tips off. The rest of that game belongs to the team and the lineup slot it started in, whatever a trade, a pickup or the roster limit does next, and a pickup for somebody whose game has started begins tomorrow, whether he'd be dropped or moved to IR. A trade moves everyone in it at once, so when one of its players has started, or one a team has to drop for it, the whole trade counts from tomorrow. So a trade checked during a night's games neither gains nor loses part of a game that's already on, and neither team gets both players' games that night.
+5. **Streamers stay out of the rest of the season** (`fbb/rosters.py`). A streamed player is on the team for a few games, so projecting him through April would move the team's rest-of-season numbers with every pickup. A player counts for the current matchup, whoever he is. From the next matchup on, one who projects below a typical pickup at his position counts as that pickup, and so does an open spot. One who won't be back this season and has no IR slot counts as the pickup, whatever his position.
+
+   **An open IR slot has a use too.** Of the healthy players worth a roster spot at the start of a week in 2023‑24 to 2025‑26, 11% were listed out a week later, 15% two weeks, 18% four and 23% twelve weeks later (77,044 pairs of weeks). So on a 13-man roster somebody is out four times in five a week from now, and nine in ten from the third week on, and he makes room for one more player. An open IR slot therefore counts as a typical pickup who plays only while somebody on the team is out. An injured player who sits in the slot takes that away. If he's worth more than the pickup he counts as himself, otherwise the slot counts as the pickup. Before this, a player who was out for months looked free to hold.
+
+   "Typical" is the best healthy free agent by rest-of-season value after the top two, who go fast. Rankings, playoff odds, trades, later weeks' matchups and a team page's rest-of-season totals all use this; this week's matchup, add/drop and streaming use the roster exactly as it is.
+6. **Weekly distribution.** Mean = sum of expected starts × FP/G, lower in a player's first games of the season and his first games back from an absence (§1.5.2). Variance = sum of `q·σ² + q(1−q)·μ²` over starts (game volatility plus play/no-play), plus two swings that last a whole week: each player's level (10% of his expected points that week, squared) and the whole roster's (6% of the team's expected total, squared). The roster's swing grows in over the season's first weeks, as `6% × (1 − exp(−g / 8))` with *g* the league's games per team so far: 0 in week 1, about 2% in week 2, 4% in week 4 and nearly the full 6% by week 8. Early in a season rosters don't run hot or cold together (§4, calibration). Games aren't independent within a week: role, form and the projection's own error carry over from one game to the next. The end of a season is harder to call, with stars rested and teams shutting players down, so a single week takes an extra roster-wide swing late: 6% once 62% of the NBA season is gone and 10% from 80%. Without it the two playoff rounds had a calibration slope of 0.63. A sum of ~35 player-games is close to Normal.
+7. **Matchups.** `P(A beats B) = Φ((μA − μB) / √(σA² + σB²))` in points leagues. The current week adds points already scored. In a category league a team's week is a set of box-score totals that move together (a week with more games lifts points, rebounds and turnovers at once), so the categories are decided together on 4,000 draws from their joint distribution, percentages by the delta method, and whole-number categories can tie. Until 7.4 they were treated as independent. The means and covariances come from the same model of a single game the simulator draws from (`fbb/boxscore.py`), so the quick odds and the simulator can't disagree about how much a week swings. ESPN's *each category* and *most categories* formats are scored as they are: every category its own win, or one win for the week.
+8. **Power score.** `w × all-play win% so far + (1 − w) × projected all-play win%`, with `w = 0.5 × weeks played / regular-season weeks`. All-play is every team against every other team in the same week, ties as half a win, so both parts leave out schedule luck. There are two scores, which differ only in the weeks projected:
    - **Next 3 weeks:** this week (points already scored included) and the next two. Teams are ranked by this one, so the ranking is how good a team is right now, injuries and all. At the end of the season it covers the weeks that are left, playoff rounds included.
    - **Rest of season:** every regular-season week after this one, with the team's rank by it.
 
@@ -478,8 +584,8 @@ Using them would leak in-season information into training and flatter ESPN, so t
    | Next 3 weeks: all-play so far × the full share | 68.0% | 67.5% | 67.1% | 67.5% | 65.5% |
 
    The weeks so far add next to nothing to the projection here, but these managers always set their best lineup. In a real league the scores so far also show who doesn't. The order can turn on the horizon when teams are close: looking 2 or 4 weeks ahead scored about the same (68.5% and 68.3%).
-8. **Season simulation.** 5,000 runs of the real remaining schedule, then seeding (win percentage, tiebreak by strength) and your bracket, including two-week rounds and byes. Seeding goes by win percentage because with an odd number of teams some play a game fewer: counting wins gave each extra game about 8 points of playoff odds. In points leagues each run also draws every team a level for the rest of the season (mean 1, SD 10%) that scales its projected points every week, for injuries, trades and form that last. Without it the weekly swings average out over a season and the odds come out far too sure. Only points still to be played are scaled: what a team has already scored this week, or in a finished week whose result hasn't posted, is fixed. Once ESPN lists the playoff bracket, the playoffs are played from where they stand: the teams still in it, the games as ESPN paired them (consolation games don't count), and the results so far, so a team that has been knocked out has no title odds. The outputs are projected record, playoff odds, title odds and average seed.
-9. **Explanation.** Each rank is explained by:
+9. **Season simulation.** 5,000 runs of the real remaining schedule, then seeding (win percentage, then the league's tiebreaker: by ESPN's default the record among the tied teams, then total points) and your bracket, including two-week rounds and byes. Seeding goes by win percentage because with an odd number of teams some play a game fewer: counting wins gave each extra game about 8 points of playoff odds. Each run also draws every team a level for the rest of the season (mean 1, SD 10%) that scales its projected points, or its projected total in every counting category, each week, for injuries, trades and form that last. Without it the weekly swings average out over a season and the odds come out far too sure. Only what's still to be played is scaled: what a team has already scored this week, or in a finished week whose result hasn't posted, is fixed. Once ESPN lists the playoff bracket, the playoffs are played from where they stand: the teams still in it, the games as ESPN paired them (consolation games don't count), and the results so far, so a team that has been knocked out has no title odds. The outputs are projected record, playoff odds, title odds and average seed.
+10. **Explanation.** Each rank comes with its recent form (all-play win rate over the last 3 weeks, which isn't part of the ranking), how far the team moved since a week ago (from ranks saved at each day's first refresh, compared only within the same formula), its strongest and weakest categories against the league, and:
    - fantasy points per week from each scoring stat vs the league average;
    - each player's expected contribution;
    - empty starting slots and bench-stuck games;
@@ -490,18 +596,22 @@ Using them would leak in-season information into training and flatter ESPN, so t
 
 The season-long model uses the Normal approximation above. The **Matchups** page instead plays a single week out 10,000 times (`fbb/matchup_sim.py`).
 
-1. **Each player-game.** The player plays with his availability probability (0 inside an injury window, or if you toggle him to sit). He then gets a role shock `S ~ Gamma(mean 1)` that scales every stat together (minutes, usage, foul trouble). In his first games of the season or back from an absence its mean is his opening and return dip instead of 1 (§1.5.2). Finally, independent Poisson counts are drawn for 2s made/missed, 3s made/missed, FTs made/missed, rebounds, assists, steals, blocks, turnovers and fouls, with means `rate × S`. A double-double or triple-double is drawn once per game at the projected rate, so a player gets at most one a game and a team's week adds them up. Poisson thinning makes makes and misses independent given `S`, so shooting percentages emerge from simulated attempts.
-2. **Calibration.** For fantasy points (linear in those counts), `Var(FP) = Var_Poisson + μ²·Var(S)` exactly. `Var(S)` is solved per player so the simulated spread equals his projected game-to-game SD. Checked: Jokić 65.1 ± 24.1 projected vs 65.1 ± 24.2 simulated. In points leagues each player's shocks are also multiplied by a level for the week (`Gamma`, mean 1, SD 10%) and the whole roster's by another (SD 6%, smaller in a season's first weeks), the week-level swings of §3.
+1. **Each player-game.** The player plays with his availability probability (0 if you toggle him to sit). One who's hurt comes back on one draw for the whole week, by the chances in §1.5.4, and misses every game before that. He then gets a role shock `S ~ Gamma(mean 1)` that scales every stat together (minutes, usage, foul trouble). In his first games of the season or back from an absence its mean is his opening and return dip instead of 1 (§1.5.2). Finally, independent Poisson counts are drawn for 2s made/missed, 3s made/missed, FTs made/missed, rebounds, assists, steals, blocks, turnovers and fouls, with means `rate × S`. A double-double or triple-double is drawn once per game at the projected rate, so a player gets at most one a game and a team's week adds them up. Poisson thinning makes makes and misses independent given `S`, so shooting percentages emerge from simulated attempts.
+2. **Calibration.** For fantasy points (linear in those counts), `Var(FP) = Var_Poisson + μ²·Var(S)` exactly. `Var(S)` is solved per player so the simulated spread equals his projected game-to-game SD. Checked: Jokić 65.1 ± 24.1 projected vs 65.1 ± 24.2 simulated. Each player's shocks are also multiplied by a level for the week (`Gamma`, mean 1, SD 10%) and the whole roster's by another (SD 6%, smaller in a season's first weeks), the week-level swings of §3. In a category league each player's shooting has a level for the week too.
 3. **Lineups.** Each day's lineup is set from expected values, as a manager would set it. Because lineups lock at tip-off, a starter who doesn't play is replaced by the best *eligible* bench player who does.
 4. **Scoring.** Points leagues sum fantasy points and add points already scored this week (ESPN's live total). Category leagues compare every category, with percentages from simulated makes/attempts and accrued category totals added where ESPN provides them. Ties count half.
 5. **Outputs.** Win, loss and tie probabilities; score and margin distributions with 80% ranges; per-day expected points and player-games; each player's expected contribution, 80% range and *swing* = P(win | his week in the top quarter) − P(win | bottom quarter).
-6. **What-ifs.** A fixed random seed is used per request, so sitting a player is a clean before/after comparison.
+6. **What decides it.** The categories closest to even and the ones that most often settle the week, the players whose week moves the odds the most, and the pickups that would raise each team's chance the most (§5).
+7. **Is it settled?** Each result carries its own sampling error, √(p(1 − p) / runs), and is marked settled when that is under a point and both halves of the run agree. At 10,000 runs it is at most half a point.
+8. **What-ifs.** A fixed random seed is used per request, so sitting a player is a clean before/after comparison.
 
-The simulator's team means land within ~1% of the analytic weekly projection. The small gap is because the simulator respects slot eligibility for fill-ins and the analytic shortcut doesn't. Win probabilities agree within ~1 point.
+Both read the same roster, the same chances of playing and the same model of a game, and both respect slot eligibility for fill-ins. On demo leagues team totals agree within 0.2% on average (1.0% at worst) and spreads within about 5%, with five players hurt on every team too. Over 360 matchups their win probabilities differed by 0.8 percentage points on average (3.1 at worst), partly the simulator's own sampling noise. On the last three evenings of a close week, before and during the games, the gap was 0.4 on average and 1.6 at worst (90 matchups). The quick odds are at their roughest when nearly everything is level and all that's left is a game or two that may not be played: in small made-up leagues the two were up to 25 points apart there. Go by the simulation, which is what the Matchups page shows for the matchup you select.
 
 ### Calibration against real seasons
 
 `scripts/backtest_sims.py` asks the app's own code the questions it answers in the app and scores the answers against real games. It builds synthetic 10-team leagues on 2023‑24 to 2025‑26 box scores: ESPN default points scoring and roster, daily lineups, 19 matchup weeks and 4-team playoffs. Managers draft and make weekly pickups. Projections at each week's start see only earlier games. The study ran 192 league-seasons (18,240 weekly matchups) on AWS Lambda; settings that tie went to the simpler one.
+
+**What a team really scored** in a week follows one rule, whatever is being tested. Each day its manager starts the best lineup of the players who really played, by what they were projected a game that week, and when someone comes off IR into a full roster the least valuable player goes. The studies from before 7.4 (the tables down to "7.4 against 7.2.2") scored each setting on the lineups it had planned itself. That favors nobody when only odds change, but a version that expects more hurt players back also fields more of them, so two versions of the projections weren't being asked the same question.
 
 | Weekly matchups | Before (0.5.3) | Now |
 |---|---|---|
@@ -539,7 +649,7 @@ Each change, tested alone and in combination:
 | Week-1 playoff odds, calibration slope | 0.64 | 0.77 | 0.78 | **0.95** |
 
   The return dip changes projections, and so every draft and pickup, so its leagues aren't the same leagues: on 96 league-seasons its differences are within noise (log loss −0.0009, 95% interval −0.010 to +0.008; playoff Brier +0.002, −0.005 to +0.010). What it does to players is measured directly in §1.5.2.
-- **The roster-wide swing in a season's first weeks (§3 step 5)**, on the same 96 league-seasons. With the week-1 bias gone, the early ranges were too wide: 80% ranges held 90% of real week-1 scores and 86% of week 2's, and win odds in weeks 1–3 were too timid (calibration slope 1.33). Week 1's errors were about what the players' own swings add up to, with nothing left for a roster-wide one. With the swing growing in over the league's first 8 games per team:
+- **The roster-wide swing in a season's first weeks (§3 step 6)**, on the same 96 league-seasons. With the week-1 bias gone, the early ranges were too wide: 80% ranges held 90% of real week-1 scores and 86% of week 2's, and win odds in weeks 1–3 were too timid (calibration slope 1.33). Week 1's errors were about what the players' own swings add up to, with nothing left for a roster-wide one. With the swing growing in over the league's first 8 games per team:
 
 | | Week 1 | Week 2 | Week 3 | Weeks 4–6 | Weeks 7–19 |
 |---|---|---|---|---|---|
@@ -549,12 +659,48 @@ Each change, tested alone and in combination:
   The win-odds calibration slope went from 1.33 to 1.15 in weeks 1–3 and from 1.03 to 0.97 in weeks 4–6, and stayed 0.89 after. Weekly log loss fell 0.5567 → 0.5558 (paired −0.0009, 95% interval −0.0016 to −0.0003), Brier 0.1881 → 0.1879, and week-1 Brier 0.160 → 0.158. Playoff and title odds didn't move. A 4-game ramp did less (−0.0005), and a 12-game one was worse than 8 (+0.0006, 95% +0.0001 to +0.0012), with weeks 4–19 too sure. Week 1 is still a little wide (83%): the projected game-to-game spread runs high early in a season (§8).
 - **The rookie dip (§1.5.2) on top**, on the same 96 league-seasons. Like the return dip it changes projections, and so drafts and pickups. 80% ranges held 0.82 of real week-1 scores, 0.78 of week 2's and week 3's, and 0.79 after (0.83, 0.79, 0.78 and 0.79 without it). The win-odds calibration slope went from 1.14 to 1.06 in weeks 1–3, 0.97 to 0.91 in weeks 4–6 and 0.88 to 0.92 after. Weekly log loss 0.5558 → 0.5523 (−0.0035, 95% interval −0.013 to +0.007 by league-season), playoff Brier 0.1356 → 0.1378 (+0.002, −0.007 to +0.011): within noise.
 
-The same check runs every morning on this season's finished weeks (`scripts/daily_sims.py`, docs/AWS.md §4).
+**7.4 against 7.2.2.** The same check on 18 fresh synthetic leagues (6 a season, 1,710 weekly matchups). Both versions get the same rosters, opponents, recent games and real scores, and each projects and calls the odds with its own engine:
+
+| | 7.2.2 | 7.4 | Better in |
+|---|---|---|---|
+| Team score error (RMSE, points a week) | 150.8 | **146.2** | 16 of 18 leagues |
+| Weekly win odds, log loss | 0.572 | **0.564** | 12 of 18 |
+| Weekly win odds, Brier score | 0.194 | **0.191** | 12 of 18 |
+| Calibration slope | 0.86 | **0.93** | |
+| Scores inside the 80% range | 77.1% | 79.2% | |
+| Projected vs real score | −0.9% | −0.8% | |
+| Playoff-odds Brier score | 0.147 | 0.141 | 14 of 18 |
+| Title-odds Brier score | 0.077 | 0.075 | 12 of 18 |
+| Team pairs ranked in the right order, next 3 weeks | 69.9% | 70.1% | 11 of 18 |
+| Team pairs ranked in the right order, rest of season | 67.7% | **69.9%** | 15 of 18 |
+
+The gains in projected scores (−4.6 points a week, 95% interval −6.6 to −2.7) and in weekly win odds (log loss −0.008, −0.015 to −0.001) hold up. So does the one in the rest-of-season ranking (`scripts/backtest_rankings.py`: +2.3 points, +0.9 to +3.6). Those in the next-3-weeks ranking and in playoff and title odds are within noise (playoff Brier −0.006, −0.011 to +0.000). The odds gain less than the scores do because most of what decides a week is luck no projection can see. The intervals treat the leagues as separate, but a season's leagues share the same real games, so they're somewhat too narrow.
+
+**Category leagues.** `scripts/backtest_categories.py` asks the same questions of the same 18 leagues with every week decided by nine categories: the odds between every two teams each week, and playoff and title odds at seven points of the season, with the standings kept both ways ESPN offers. Both versions get the same rosters and opponents, and the real box scores decide:
+
+| | 7.2.2 | 7.4 | Better in |
+|---|---|---|---|
+| Weekly win odds, log loss (15,390 pairs of teams) | 0.621 | **0.601** | 18 of 18 leagues |
+| Calibration slope of those | 0.66 | **0.96** | |
+| Simulated matchups, log loss (1,710) | 0.623 | **0.614** | 16 of 18 |
+| Quick odds against the simulator, average gap | 4.1 points | **1.0** | |
+| Playoff-odds Brier score, one win a week | 0.147 | **0.137** | 9 of 18 |
+| Playoff-odds Brier score, every category counts | 0.152 | **0.131** | 10 of 18 |
+| Title-odds Brier score, one win a week | 0.082 | 0.079 | 10 of 18 |
+| Title-odds Brier score, every category counts | 0.092 | 0.084 | 13 of 18 |
+
+The weekly gain holds up (log loss −0.021, 95% interval −0.026 to −0.016). Teams given 70 to 80% won 74% of the time, and those given over 90% won 92%. About a fifth of the gain (−0.004) comes from drawing the categories together. Treated as separate bets, as 7.2.2 did, the same projections give odds that are too sure (slope 0.79). The playoff gains are barely outside the noise, since they come from half the leagues, and the title gains are within it. The odds for week 1 are too careful (slope 1.36). Steals and the two percentages are the hardest categories to call (Brier 0.21 to 0.22, where a coin flip is 0.25), rebounds and assists the easiest (0.16).
+
+The power rankings (§3 step 8) put 67.9% of team pairs in the right order for the next three weeks, and the rest-of-season ranking 68.4% for the rest of the way. 7.2.2 managed 67.2% on both, and the win-loss record alone 59.7% and 60.9%.
+
+With eight categories, no turnovers, a week can end 4 to 4. The simulator called 14.6% of matchups ties and 13.8% were. Teams given 70 to 80% won 75%, a tie counting as half.
+
+The same check runs twice a day on this season's finished weeks (`scripts/daily_sims.py`, docs/AWS.md §4), for points leagues.
 
 ## 5. Improvement suggestions
 
-- **Add/drop.** The top 30 free agents (by rest-of-season value, healthy) are each simulated in place of each of your 4 lowest-value players. The player in your IR slot is never one of them: dropping him frees only the IR slot, which a healthy pickup can't take. Only lineup-adjusted gains are shown, as per week, this week, and rest of season.
-- **Streaming.** For the current matchup's remaining days, the expected gain from each healthy free agent, with the rest-of-season cost of the drop shown. A player on waivers counts only the games after his claim clears.
+- **Add/drop.** The top 30 free agents by rest-of-season value, leaving out anyone expected to miss 6 or more games, are each simulated in place of each of your 4 lowest-value players, or in an open spot with nobody dropped. When an injured player could go to an empty IR slot, the advice says to move him there first. The player already in your IR slot is never the drop: that frees only the IR slot, which a healthy pickup can't take. Gains are lineup-adjusted, per week, this week and rest of season. In a category league the weekly and rest-of-season gains are categories won, and this week's is in fantasy points.
+- **Streaming.** For one matchup, how much each healthy free agent raises your chance of winning it (or your points, on a bye), with the adds you have left counted. The player who makes room is one the rest of the season doesn't need, if you have one: `ros_cost` is what dropping him costs beyond a typical pickup, usually nothing. Of those, the three with the least left to score this week are tried, and always the first whose game hasn't started, since he's the only kind who can go tonight. In a later matchup an open or streamed spot already counts as a typical pickup (§3 step 5), so a pickup there shows what he adds over that one. For the current matchup, a **plan for one spot** goes day by day: who to hold when, for the adds left, found by dynamic programming over (who holds the spot, adds made). A player on waivers counts only the games after his claim clears.
 - **Weak spots**, ranked by points at stake:
   - unfilled starting slots vs league average
   - bench overflow, which suggests consolidation trades
@@ -567,21 +713,40 @@ The same check runs every morning on this season's finished weeks (`scripts/dail
 
 - **Evaluation.**
   - Both rosters are re-simulated over the rest of the season with the trade applied.
-  - Roster size is enforced: a team over the limit drops its lowest-value player (never one it just received), and an open spot is filled by the best healthy free agent. IR slots hold OUT players, plus whoever is already in a team's IR slot: ESPN leaves a player there after he's upgraded to day-to-day, but the team that gets him in a trade can't put him on IR. An injured player a team gets goes in an empty IR slot instead of costing a drop, but never opens a spot for a pickup, and holds the slot only until he's back: then the team drops its lowest-value player from that day (step 4 of Team strength), and the calculation names him and the date. A team already over its limit isn't charged a drop for that by a trade.
-  - Outputs per team: change in rest-of-season points, per week, this week and in playoff weeks, plus playoff and title odds before and after (3,000-run simulation).
-  - Verdict: **advantageous** at ≥ +1% of rest-of-season output, **disadvantageous** at ≤ −1%, otherwise **neutral**.
-  - Fairness label: **balanced** if every verdict is neutral (even when every team moves the same way by less than 1%), else **win-win** if every team gains, **lose-lose** if every team loses, otherwise **favors** the team(s) that gain. A balanced trade also says why in plain words: a plain 1-for-1 gives the gap between the two players' FP/G and expected games, and any trade with more players, or a drop or pickup, says only that no team moves 1% after positions, schedules and roster spots, because comparing players would credit the wrong thing. Partner acceptance likelihood is a logistic curve in their % change, on the worse for them of Courtside's projection and the season numbers they see (below).
+  - Roster size is enforced: a team over the limit drops one of its three lowest-value players, the one whose loss leaves it strongest, and a spot the trade frees goes to a typical pickup (§3 step 5). It never drops a player it just received, or an injured one who can sit in an IR slot, since that frees no spot. IR slots hold OUT players, plus whoever is already in a team's IR slot: ESPN leaves a player there after he's upgraded to day-to-day, but the team that gets him in a trade can't put him on IR. An injured player a team gets goes in an empty IR slot, where he holds no active spot, so the spot of the player he was traded for goes to a pickup. He's there only until he's back: from then on a full team has room for its lowest-value player only while somebody else is out (§3 step 4), and the calculation names that player and the date. Holding him isn't free either: the slot would have had room for a pickup whenever a teammate is hurt (§3 step 5). A team already over its limit isn't charged a drop for that by a trade.
+  - Every spot is worth at least a typical pickup from the next matchup on, before and after the trade (§3 step 5), so packing two or three streamers into a deal for one good player buys nothing. A player a team gets for nothing never counts as a loss, because it could drop him again, and one it gives away for nothing never counts as a gain, because it could have dropped him itself. The odds "before" a trade are the ones Rankings shows.
+  - **What is measured.** Points leagues: rest-of-season points. Category leagues: categories won a week against the rest of the league, each week left, so piling onto a category you already win is worth little and closing a gap is worth a lot. The page also shows the next 3 weeks, this week, the playoff weeks, and playoff and title odds before and after.
+  - **How sure it is** (`fbb/uncertainty.py`). What can go wrong is how the players who change hands turn out, so the change *D* is Normal around its projection with variance `0.11 × Σ P² + Σ S × sd²` over the players who join or leave: *P* what each is projected to add to the lineup, *S* his starts and *sd* his game-to-game spread. The first part is how far a player's level and health can end up from the projection, the second the luck of single games. That gives the chance the trade helps and an 80% range.
+  - **The verdict, for each side on its own.** By the chance it helps: *slight advantage* from 60%, *moderate win* from 70%, *strong win* from 85%, and the same for losses. It is a **fair trade** when the chance is closer to even than that, or when the change is under 1% of rest-of-season points (a tenth of a category a week), however sure it is. Each comes with its reason, advantages, disadvantages and risks.
+  - Partner acceptance likelihood is a logistic curve in their % change, on the worse for them of Courtside's projection and the season numbers they see (below).
+- **Does it hold up?** `scripts/backtest_trades.py` makes random and value-matched trades in synthetic leagues at different points of 2023‑24 to 2025‑26, then plays both rosters out on real games. 45 leagues (27 points and 18 nine-category), none used to set the numbers above:
+
+  | Verdict | Points: sides | Helped | Categories: sides | Helped |
+  |---|---|---|---|---|
+  | Strong win | 418 | 88% | 156 | 87% |
+  | Moderate win | 1,101 | 79% | 710 | 80% |
+  | Slight advantage | 918 | 65% | 553 | 68% |
+  | Fair trade | 3,245 | 50% | 2,575 | 48% |
+  | Slight disadvantage | 948 | 35% | 522 | 33% |
+  | Moderate loss | 1,140 | 19% | 752 | 20% |
+  | Strong loss | 410 | 14% | 168 | 14% |
+
+  The stated chance is calibrated (slope 1.01 in points leagues, 1.08 in categories, 1 being perfect; Brier 0.205 and 0.208, 0.25 being a coin flip): in points leagues "over 90%" came true 92% of the time. In category leagues it came true 86% of the time, on only 42 sides. 80% ranges held 85% and 87% of real changes. Real gains came to about nine tenths of the projected ones, and the correlation between the two is 0.55: a trade verdict is a lean, not a forecast.
+
+  The grades hold with eight categories too (no turnovers; 18 leagues, 5,430 sides). Strong wins helped 93% of the time, moderate wins 80%, slight advantages 69%, fair trades 51%, slight disadvantages 32%, moderate losses 20% and strong losses 10%.
+
+  Trades for or away from an injured player come out about right too. Where one player expected to miss 8 to 20 games changed hands (505 trades), he turned out worth 6 points a week more than projected, which is within noise (95% interval −2 to +14).
 - **Finder.**
   - Each player contributes their per-game production above the league's waiver level, raised to the power of 1.35 and multiplied by their expected share of games available. The exponent gives extra weight to scarce production. A player at or below waivers on both estimates is excluded from suggested packages.
   - The smaller package needs at least 72% of the larger package's value on both estimates. In points leagues those estimates use projected FP/G and season FP/G, with five games of projection blended into the season average. The best players on both sides must also be within 10% of each other by that blended average. Category leagues use projected category value per game.
   - The finder shortlists comparable packages by rest-of-season value and then simulates both lineups, including roster spots and actual schedules. The season-average simulation uses the same lineups without opening dips, return dips, rookie growth or teammate adjustments.
-  - All suggestions require a projected gain for your team and a nonnegative change on season averages. Partners must clear their threshold on both estimates. General suggestions and three-team rotations rank by the smallest lineup benefit across teams and estimates.
+  - All suggestions require a projected gain for your team and a nonnegative change on season averages. Partners must clear their threshold on both estimates. A suggestion must gain you at least 0.3%: smaller projected gains came true about half the time in the backtest (54% in points leagues, 49% in category leagues). General suggestions and three-team rotations rank by the smallest lineup benefit across teams and estimates.
   - Targeted results rank by your projected gain. A close alternative needs comparable player value and the same improvement for your lineup. It can miss the partner's lineup threshold by at most 0.4 percentage points.
 
 ## 7. Valuation measures
 
-- **Points leagues.** Rest-of-season value = FP/G × expected games, with a player's first games of the season and first games back from an absence each counted at its opening and return dips (§1.5.2). VORP uses the replacement level: the median FP/G of the five best healthy free agents in *your* league.
-- **Category leagues.** G-scores [8]: `(x − μ) / √(σ² + τ²/G)`, where σ is the spread of per-game means across rosterable players and τ² is the per-game variance (overdispersed Poisson; binomial for percentages). G ≈ 3.5 games per week. Percentages use volume-weighted impact: makes − attempts × league %.
+- **Points leagues.** Rest-of-season value = FP/G × expected games, with a player's first games of the season and first games back from an absence each counted at its opening and return dips (§1.5.2). VORP subtracts what the same roster spot would bring from the waiver wire: the median rest-of-season value of the five best healthy free agents in *your* league, who play their own games. A player who can sit in an IR slot leaves his spot free meanwhile, so his bar drops by the share of the games left that he's out.
+- **Category leagues.** G-scores [8]: `(x − μ) / √(σ² + τ²/G)`, where σ is the spread of per-game means across rosterable players and τ² is the per-game variance (from the simulator's model of a game). G ≈ 3.5 games per week. Percentages use volume-weighted impact: makes − attempts × league %. G-scores compare a player with the average rostered one, so they can't be added up over games: an extra game from a below-average player still adds rebounds. What a start is worth is therefore measured from zero, over the same denominators.
 
 ### 7.1 Breakout candidates
 
@@ -627,12 +792,20 @@ The **NBA games** panel on Overview shows the game predictor's picks. The predic
 
 - Lineups assume an attentive manager who sets the optimal lineup daily.
 - A player's projected game-to-game spread includes his level drifting from week to week, and early in a season his last season's closing games, so it overstates the spread within a week: in the weekly projections, real within-week variance was 0.68 of the projected one in week 1, 0.76 in weeks 2–3 and 0.87 after. His level, meanwhile, moves more than the 10% week swing: about 21% in week 1 and 15% later. The week-level swings were fitted to the team totals, which balance the two.
-- The rookie dip (§1.5.2) is measured on three rookie classes, and only 9 rookies played 28+ minutes in their first 5 games. Before his first game every rookie gets the full dip, which projects rookies who go on to big roles low in week 1. Rookies who outplayed a small projection early (22–28 minutes) are still projected about 8% above their next games. The second-year dip is measured on 193 player-seasons, and it costs the season-end pool's second-year players in week 1 (0.88 of what they scored). Second-year players projected under 15 minutes are still projected at 0.86 of their rest of season, and young players' late-season climb (second- and third-year players' minutes ran 1.06–1.20 of their mid-season level in the last fifth of the season, veterans 1.02) isn't modeled. Neither are third-year players: the app keeps two seasons of history, so it can't tell them from veterans.
-- The weekly distribution treats player games as independent. In reality there's some correlation, e.g. blowouts and pace.
-- Category-league support is complete but less battle-tested than points.
+- The rookie dip (§1.5.2) is measured on three rookie classes, and only 9 rookies played 28+ minutes in their first 5 games. Before his first game every rookie gets the full dip, which projects rookies who go on to big roles low in week 1. Rookies who outplayed a small projection early (22–28 minutes) are still projected about 8% above their next games. The second-year dip is measured on 193 player-seasons, and it costs the season-end pool's second-year players in week 1 (0.88 of what they scored). Second-year players projected under 15 minutes are still projected at 0.86 of their rest of season.
+- Player games are independent apart from the week-level swings of §3 step 6 and, in the simulator, each player's role shock and return from injury. Shared pace and blowouts aren't modeled.
+- The category tests (§4, §6) use leagues whose managers draft and pick up by expected fantasy points, not with categories in mind.
+- **Roto and total-points leagues** aren't modeled as such: the app reads them, projects players and lineups, and says so on the League tab. Head-to-head odds and rankings mean little there.
+- Scoring settings ESPN has that Courtside can't project (such as technical fouls or quarter stats) are listed on the League tab and left out of the numbers. Minutes count in projections but not in the simulator.
+- Weekly-lineup leagues are projected as if lineups could change daily.
+- The return curve (§1.5.4) is fitted on archived injury reports from January 2024 on. The team and trade backtests have no reports to read: there, a player who has missed *k* games in a row comes back as players who had missed *k* did in the other seasons.
+- Who gets hurt later in the season isn't known, so an open IR slot and a full roster go by one league-wide rate (§3 step 5), not by each player's own injury history.
+- Pickups for open and weak roster spots are chosen by rest-of-season value and position, not by trying every lineup, so the player a spot counts as isn't always the very best fit.
+- The backtests rest on three seasons, and every synthetic league in a season shares the same real games, so their results move together more than their number suggests.
+- Set by judgment, not fitted: the acceptance curve, the premium on scarce production (1.35), the 72% package share and the 10% star gap in the trade finder.
 - Accrued category totals for percentage categories are only added when ESPN reports the underlying makes and attempts.
-- Simulated player-games are independent apart from each player's own role shock: no shared pace or blowout effects.
-- Seeding tiebreaks approximate H2H record with team strength. Seeding by win percentage in leagues with byes is assumed, not confirmed against ESPN.
+- Seeding by win percentage in leagues with byes is assumed, not confirmed against ESPN.
+- That a player whose game has started can't be dropped for a pickup until the next day follows from ESPN's help pages on locked rosters. It hasn't been tried in a live league.
 - When ESPN doesn't give a player's waiver processing date, his claim is assumed to clear after the league's waiver period (48 hours unless the league says otherwise).
 - Trade acceptance is a model of the partner's *projected* interest, not of human psychology.
 

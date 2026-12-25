@@ -2,8 +2,8 @@ import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { Bar, Diverging } from "../components/charts";
 import { useLeagueCtx } from "../components/Layout";
-import { Delta, ErrorBox, LoadingBlock, PageHead, Panel, PlayerName, Segmented, Term } from "../components/ui";
-import { fmt0, fmt1, luckNote, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, shortDate, signed, type PowerView } from "../lib/format";
+import { Delta, ErrorBox, LoadingBlock, PageHead, Panel, PlayerName, Points, Segmented, Term } from "../components/ui";
+import { count, fmt0, fmt1, luckNote, nearLabel, ordinal, pct, powerMix, projRecord, projRecordNote, record, shortDate, signed, type PowerView } from "../lib/format";
 import { useRankings, useWeekly } from "../lib/queries";
 import type { TeamStrength } from "../lib/types";
 
@@ -13,7 +13,7 @@ export default function RankingsPage() {
   const [open, setOpen] = useState<number | null>(myTeamId);
   const [view, setView] = useState<PowerView>("near");
   const isPoints = data?.scoring !== "categories";
-  const cols = isPoints ? 13 : 10;
+  const cols = isPoints ? 15 : 12;
   const near = nearLabel(data?.teams[0]?.near_weeks);
   const teams = data ? (view === "near" ? data.teams : [...data.teams].sort((a, b) => a.ros_rank - b.ros_rank)) : [];
   return (
@@ -34,11 +34,13 @@ export default function RankingsPage() {
               <thead>
                 <tr>
                   <th className="n">#</th>
+                  <th className="n hide-sm"><Term t="rank_move">Move</Term></th>
                   <th>Team</th>
                   <th className="hide-sm">Manager</th>
                   <th className="n"><Term t="power">{near}</Term></th>
                   <th className="n"><Term t="power_ros" /></th>
                   <th className="hide-sm" style={{ width: 90 }} />
+                  <th className="n hide-sm"><Term t="recent_form">Form</Term></th>
                   {isPoints && <th className="n"><Term t="pts_wk_team" /></th>}
                   {isPoints && <th className="n"><Term t="vs_avg" /></th>}
                   {isPoints && <th className="n hide-sm"><Term t="team_luck">Luck</Term></th>}
@@ -53,12 +55,14 @@ export default function RankingsPage() {
                   <Fragment key={t.team_id}>
                     <tr className={`clickable ${open === t.team_id ? "selected" : ""} ${t.team_id === myTeamId ? "mine" : ""}`}
                       onClick={() => setOpen(open === t.team_id ? null : t.team_id)} aria-expanded={open === t.team_id}>
-                      <td className="n muted">{view === "near" ? t.rank : t.ros_rank}</td>
+                      <td className="n muted">{view === "near" ? t.rank : t.ros_rank}<div className="tiny show-sm"><Move t={t} view={view} brief /></div></td>
+                      <td className="n hide-sm"><Move t={t} view={view} /></td>
                       <td><Link to={`../team/${t.team_id}`} relative="path" onClick={(e) => e.stopPropagation()} style={{ color: "var(--text)" }}>{t.name}</Link></td>
                       <td className="hide-sm muted">{t.owner ?? "–"}</td>
                       <PowerCell t={t} view="near" on={view === "near"} />
                       <PowerCell t={t} view="ros" on={view === "ros"} />
                       <td className="hide-sm" title={powerMix(t, view)}><Bar value={score(t, view)} max={1} tick={0.5} label={`${pct(score(t, view))} power score`} /></td>
+                      <td className="n hide-sm" title={t.form_weeks ? `Last ${count(t.form_weeks, "week")} played` : undefined}>{pct(t.recent_form)}</td>
                       {isPoints && <td className="n">{fmt0(t.ppw)}</td>}
                       {isPoints && <td className="n"><Delta value={t.ppw_vs_avg} digits={0} /></td>}
                       {isPoints && (
@@ -84,6 +88,16 @@ export default function RankingsPage() {
       {data && <WeeklyGrid order={teams.map((t) => t.team_id)} />}
     </>
   );
+}
+
+/** Places moved since the ranking about a week ago, by the score the table is ordered by. ``brief`` (under the rank on a
+    phone, where a column of its own would push the scores off the screen) leaves out teams that haven't moved. */
+function Move({ t, view, brief }: { t: TeamStrength; view: PowerView; brief?: boolean }) {
+  if (!t.previous) return brief ? null : <span className="faint">–</span>;
+  const [was, now] = view === "near" ? [t.previous.rank, t.rank] : [t.previous.ros_rank, t.ros_rank];
+  const title = `Was ${ordinal(was)} ${count(t.previous.days_ago, "day")} ago`;
+  if (was === now) return brief ? null : <span className="faint" title={title}>–</span>;
+  return <span className={was > now ? "up" : "down"} title={title}>{was > now ? "▲" : "▼"} {Math.abs(was - now)}</span>;
 }
 
 const score = (t: TeamStrength, view: PowerView) => (view === "near" ? t.power_score : t.ros_score);
@@ -210,6 +224,10 @@ function Explanation({ t, isPoints }: { t: TeamStrength; isPoints: boolean }) {
   return (
     <div className="stack">
       <p className="small">{ex.summary}</p>
+      <div className="grid cols-2" style={{ alignItems: "start" }}>
+        <Points title="Strengths" tone="up" lines={ex.strengths?.map((x) => x.text)} />
+        <Points title="Weaknesses" tone="down" lines={ex.weaknesses?.map((x) => x.text)} />
+      </div>
       <div className="grid cols-3" style={{ alignItems: "start" }}>
         {isPoints ? (
           <div className="table-wrap boxed">
@@ -242,11 +260,11 @@ function Explanation({ t, isPoints }: { t: TeamStrength; isPoints: boolean }) {
         )}
         <div className="table-wrap boxed">
           <table className="data">
-            <thead><tr><th>Player</th><th className="n"><Term t="pts_wk_player" /></th><th className="n"><Term t="share" /></th><th className="n"><Term t="starts_ros" /></th></tr></thead>
+            <thead><tr><th>Player</th><th className="n"><Term t="pts_wk_player">{isPoints ? undefined : "Value/wk"}</Term></th><th className="n"><Term t="share" /></th><th className="n"><Term t="starts_ros" /></th></tr></thead>
             <tbody>
               {ex.players.slice(0, 10).map((p) => (
                 <tr key={p.player_id}>
-                  <td><PlayerName name={p.name} onOpen={() => openPlayer(p.player_id)} /></td>
+                  <td><PlayerName name={p.name} onOpen={() => openPlayer(p.player_id)} sub={p.pickup ? <Term t="typical_pickup">typical pickup</Term> : undefined} /></td>
                   <td className="n">{fmt0(p.per_week)}</td>
                   <td className="n muted">{pct(p.share)}</td>
                   <td className="n muted">{fmt0(p.starts)}</td>
@@ -262,6 +280,9 @@ function Explanation({ t, isPoints }: { t: TeamStrength; isPoints: boolean }) {
             {t.season_weight > 0 && (
               <><dt><Term t="power_so_far" /></dt><dd>{pct(t.season_pct)} <span className="faint">{pct(t.season_weight)} of both</span></dd></>
             )}
+            {t.recent_form != null && (
+              <><dt><Term t="recent_form" /></dt><dd>{pct(t.recent_form)} <span className="faint">last {count(t.form_weeks ?? 0, "week")}</span></dd></>
+            )}
             {ex.luck?.per_week != null && (
               <><dt><Term t="team_luck" /></dt><dd><Delta value={ex.luck.per_week} digits={0} /> pts/week <span className="faint">{luckNote(ex.luck.players)}</span></dd></>
             )}
@@ -272,12 +293,12 @@ function Explanation({ t, isPoints }: { t: TeamStrength; isPoints: boolean }) {
           {ex.injuries.length > 0 && (
             <div className="table-wrap boxed">
               <table className="data">
-                <thead><tr><th>Injured</th><th className="n">Games</th><th className="n"><Term t="pts_lost" /></th></tr></thead>
+                <thead><tr><th>Injured</th><th className="n"><Term t="games_lost">Games</Term></th><th className="n"><Term t="pts_lost">{isPoints ? undefined : "Value lost"}</Term></th></tr></thead>
                 <tbody>
                   {ex.injuries.map((i) => (
                     <tr key={i.player_id}>
                       <td><PlayerName name={i.name} injury={i.status} onOpen={() => openPlayer(i.player_id)} /></td>
-                      <td className="n">{fmt0(i.games_out)}</td>
+                      <td className="n">{fmt0(i.games_lost)}</td>
                       <td className="n down">−{fmt0(i.fp_lost)}</td>
                     </tr>
                   ))}

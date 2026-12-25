@@ -7,7 +7,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from fbb.trades import find_asks, find_offers, find_three_team_trades, find_trades
+from fbb.trades import find_asks, find_offers, find_three_team_trades, find_trades, trades_closed
 
 from ..db import get_db
 from ..deps import Membership, membership
@@ -69,7 +69,7 @@ async def suggestions(team_id: int, a: LeagueAnalysis = Depends(analysis),
     for r in rows:
         r["give_names"] = [a.proj[p].name for p in r["give"]]
         r["get_names"] = [a.proj[p].name for p in r["get"]]
-    return {"suggestions": rows, "checked": dict(checked)}
+    return {"suggestions": rows, "checked": dict(checked), "closed": trades_closed(a.ctx)}
 
 
 @router.get("/offers")
@@ -87,7 +87,7 @@ async def offers(team_id: int, a: LeagueAnalysis = Depends(analysis),
         raise HTTPException(422, str(exc)) from exc
     _name_rows(a, res["offers"] + res["closest"])
     res["get_names"] = [a.proj[p].name for p in res["get"]]
-    return {**res, "checked": dict(checked)}
+    return {**res, "checked": dict(checked), "closed": trades_closed(a.ctx)}
 
 
 @router.get("/asks")
@@ -107,7 +107,7 @@ async def asks(team_id: int, a: LeagueAnalysis = Depends(analysis),
         raise HTTPException(422, str(exc)) from exc
     _name_rows(a, res["offers"] + res["closest"])
     res["give_names"] = [a.proj[p].name for p in res["give"]]
-    return {**res, "checked": dict(checked)}
+    return {**res, "checked": dict(checked), "closed": trades_closed(a.ctx)}
 
 
 @router.get("/three-team")
@@ -126,7 +126,7 @@ async def three_team(team_id: int, a: LeagueAnalysis = Depends(analysis),
     for r in rows:
         for m in r["moves"]:
             m["name"] = a.proj[m["player_id"]].name
-    return {"suggestions": rows, "checked": dict(checked)}
+    return {"suggestions": rows, "checked": dict(checked), "closed": trades_closed(a.ctx)}
 
 
 def _name_rows(a: LeagueAnalysis, rows: list[dict]) -> None:

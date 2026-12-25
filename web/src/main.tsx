@@ -8,7 +8,10 @@ import { setupDesktopChrome } from "./lib/desktop";
 
 const queryClient = new QueryClient({
   defaultOptions: {
+    // The desktop app's server is on this computer, so it answers offline too. By default every request would wait.
+    mutations: { networkMode: "always" },
     queries: {
+      networkMode: "always",
       staleTime: 60_000,
       refetchOnWindowFocus: false,
       retry: (n, err) => !(err instanceof ApiError && [401, 403, 404, 409, 422].includes(err.status)) && n < 2,

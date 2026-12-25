@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { pct, relTime } from "../lib/format";
+import { pct, pctRest, relTime } from "../lib/format";
 import { useNbaGames } from "../lib/queries";
 import type { NbaGame, NbaGames } from "../lib/types";
 import { Panel, Segmented, Tag, Term } from "./ui";
@@ -67,7 +67,7 @@ function Game({ g }: { g: NbaGame }) {
         </span>
       </div>
       <div className="wpbar" role="img" style={{ margin: "4px 0" }}
-        aria-label={`${now ? "Live: " : ""}${g.away} ${pct(1 - homeWin)}, ${g.home} ${pct(homeWin)}`}>
+        aria-label={`${now ? "Live: " : ""}${g.away} ${pctRest(homeWin)}, ${g.home} ${pct(homeWin)}`}>
         <span style={{ width: `${(1 - homeWin) * 100}%` }} />
       </div>
       <div className="tiny muted">

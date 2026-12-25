@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from fbb.connectors.base import ConnectorError, LeagueConnector
 from fbb.connectors.demo import DemoConnector
@@ -14,7 +15,7 @@ from fbb.connectors.fileimport import FileConnector
 from fbb.connectors.flaim import FlaimConnector
 from fbb.enrich import enrich_players, fetch_missing_bios
 from fbb.xfp import attach_tracking
-from fbb.models import LeagueSnapshot
+from fbb.models import LeagueSnapshot, ScoringSettings
 from fbb.projections import ProjectionEngine
 
 from ..config import get_settings
@@ -25,6 +26,7 @@ from ..security import decrypt_json
 from .analysis import invalidate, latest_snapshot_row, models, pack_snapshot, unpack_snapshot
 from .board import MOVE_SOURCES, describe_move, refresh_board, roster_moves
 from .odds import record_odds
+from .ranks import record_ranks
 from .rulings_share import pull_if_due
 
 log = logging.getLogger(__name__)
@@ -34,7 +36,8 @@ KEEP_SNAPSHOTS = 20
 # snapshot an update found was the old one, so xFP, Luck and the projections built on them stayed missing).
 # 2: expected assists, rebounds, steals, blocks and free throws calibrated to this season (fbb.xfp.calibrate_lines).
 # 3: each team's tip-off (a finished game stops counting) and when each waiver claim clears.
-DATA_VERSION = 3
+# 4: each-category scoring, what a league uses that isn't modelled, the adds used this matchup and each injury note's date.
+DATA_VERSION = 4
 # After a refresh fails, the next automatic try comes 5 minutes later, then 10, 20 and 40, then at the league's
 # usual interval. Most failures are a network blip or ESPN being busy, gone within minutes. Before, the next
 # try waited for the regular schedule: up to an hour after a failed refresh from the app (or one cut off when
@@ -69,6 +72,20 @@ def build_connector(league: League) -> LeagueConnector:
     raise ConnectorError(f"Unknown source {league.source}")
 
 
+def _keep_settings(db, league: League, snap: LeagueSnapshot) -> None:
+    """Scoring and roster slots the owner edited here win over the ones the source sends (never ESPN's). Read again
+    from the database, since they may have been edited while the refresh was downloading."""
+    if league.source == "espn":
+        return
+    db.refresh(league, ["connector_config"])
+    cfg = decrypt_json(league.connector_config)
+    kept = (cfg.get("spec") if league.source == "file" else cfg.get("settings")) or {}
+    if kept.get("scoring"):
+        snap.settings.scoring = ScoringSettings.model_validate(kept["scoring"])
+    if kept.get("roster_slots"):
+        snap.settings.roster_slots = kept["roster_slots"]
+
+
 def _log(db, league_id: str, kind: str, message: str, payload: dict | None = None) -> None:
     db.add(Activity(league_id=league_id, kind=kind, message=message, payload=payload or {}))
 
@@ -76,9 +93,8 @@ def _log(db, league_id: str, kind: str, message: str, payload: dict | None = Non
 def _injury_changes(prev: LeagueSnapshot | None, new: LeagueSnapshot) -> list[tuple[str, str, str, str]]:
     if prev is None:
         return []
-    rostered = {e.player_id for t in new.teams for e in t.roster}
     out = []
-    for pid in rostered:
+    for pid in dict.fromkeys(e.player_id for t in new.teams for e in t.roster):
         a = prev.players.get(pid)
         b = new.players.get(pid)
         if a and b and (a.injury_status or "ACTIVE") != (b.injury_status or "ACTIVE"):
@@ -128,14 +144,14 @@ def _store(db, league: League, snap: LeagueSnapshot, reason: str) -> None:
     # Keep league-specific overrides of settings that the source can't express (file leagues).
     if league.name and snap.source in ("demo", "file"):
         snap.settings.name = league.name
-    try:
-        fetch_missing_bios([pid for pid in snap.players], max_fetch=60)
-    except Exception:  # noqa: BLE001 - bios are optional
-        pass
-    try:
-        attach_tracking(snap.players, snap.settings.season)
-    except Exception as exc:  # noqa: BLE001 - xFP is optional, and NBA.com does not answer cloud servers
-        log.info("xFP tracking unavailable for %s: %s", league_id, exc)
+    # Two optional downloads from different sites, side by side: waiting is nearly all they do.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        extras = {"player ages": pool.submit(fetch_missing_bios, list(snap.players), max_fetch=60),
+                  "xFP tracking": pool.submit(attach_tracking, snap.players, snap.settings.season)}
+    for what, job in extras.items():
+        if job.exception() is not None:  # NBA.com, for one, does not answer cloud servers
+            log.info("%s unavailable for %s: %s", what, league_id, job.exception())
+    _keep_settings(db, league, snap)  # after the last download
     snap.data_version = DATA_VERSION
     db.add(Snapshot(league_id=league_id, source=snap.source, data=pack_snapshot(snap)))
     _prune(db, league_id)
@@ -164,8 +180,15 @@ def _store(db, league: League, snap: LeagueSnapshot, reason: str) -> None:
     # Saved before the refresh is marked done, so a page that reloads on the new sync time sees them.
     try:
         record_odds(db, league)
+        db.commit()
     except Exception:  # noqa: BLE001 - a missed point on the odds chart must never fail the refresh
         log.exception("saving matchup odds failed for %s", league_id)
+        db.rollback()
+    try:
+        record_ranks(db, league)
+        db.commit()
+    except Exception:  # noqa: BLE001 - nor must a missed ranking
+        log.exception("saving power rankings failed for %s", league_id)
         db.rollback()
     league.last_synced_at = datetime.now(timezone.utc)
     league.last_sync_status = "ok"
@@ -181,6 +204,16 @@ def _store(db, league: League, snap: LeagueSnapshot, reason: str) -> None:
 
 def _swid(value: str | None) -> str:
     return (value or "").strip().strip("{}").upper()
+
+
+def claimed_by_another(db, league_id: str, team_id: int, user_id: str) -> LeagueMember | None:
+    """The other member who has the team, if one does. Holds the league's row until the caller commits, so two people
+    claiming a team at the same moment can't both find it free."""
+    db.execute(update(League).where(League.id == league_id).values(name=League.name),
+               execution_options={"synchronize_session": False})
+    return db.scalar(select(LeagueMember).where(LeagueMember.league_id == league_id, LeagueMember.team_id == team_id,
+                                                LeagueMember.user_id != user_id)
+                     .execution_options(populate_existing=True))
 
 
 def claim_own_team(db, league: League, snap: LeagueSnapshot) -> None:
@@ -200,9 +233,10 @@ def claim_own_team(db, league: League, snap: LeagueSnapshot) -> None:
     if creator is None or creator.team_id is not None:
         return
     team = next((t for t in snap.teams if swid in {_swid(o) for o in t.owner_ids}), None)
-    taken = team is not None and db.scalar(select(LeagueMember).where(LeagueMember.league_id == league.id,
-                                                                     LeagueMember.team_id == team.id))
-    if team is None or taken:
+    if team is None or claimed_by_another(db, league.id, team.id, league.owner_id):
+        return
+    db.refresh(creator)
+    if creator.team_id is not None:  # they picked one themselves in the meantime
         return
     creator.team_id = team.id
     _log(db, league.id, "member", f"{team.name} was matched to the ESPN login that owns it", {"team_id": team.id})

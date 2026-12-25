@@ -12,6 +12,7 @@ server/data/db/
 server/.env
 
 # Node
+.wrangler/
 node_modules/
 web/dist/
 desktop/web-dist/

@@ -75,9 +75,9 @@ versions appear only when the data really changed.
 | None | $0 | CloudTrail event history still records bucket setting changes for 90 days at no cost. |
 
 **Cost budget** (created 2026-10-30): `courtside-monthly`, $35 a month of real usage since 2026-11-14
-(it was $5, then $25 earlier that day). The daily check spends about $25 a month after Lambda's free
-allowance since that night, so the 50% email arrives most months (around day 21) and the 100% ones
-mean something else is spending. Credits and refunds are excluded, so it doesn't sit at $0. It emails
+(it was $5, then $25 earlier that day). The daily check spends about $55 a month after Lambda's free
+allowance until 2027-02-01, so both emails come from it (around days 11 and 20). From February it
+spends about $25: the 50% email arrives around day 23, and a 100% one means something else is spending. Credits and refunds are excluded, so it doesn't sit at $0. It emails
 the project owner when actual spend passes 50% and 100% and when the month is forecast to pass 100%. Budgets that only alert are free. Created
 through the API, so it may not have counted toward the "set up a budget" $20 credit activity.
 
@@ -258,7 +258,7 @@ trying Claude, run about 20 saved questions through both models and compare the 
 | SageMaker endpoint for xFP | The model is a 1 MB joblib file loaded inside the server. | always on, ≈ $40+/month even at the smallest size |
 | RDS / Aurora | The app uses SQLite at home and Neon when hosted. | db.t4g.micro ≈ $14/month if left running; delete it right after your $20 activity |
 | NAT gateway / VPC | Nothing here runs in a VPC. | ≈ $33/month plus data |
-| Lambda or EC2 to fetch NBA data | stats.nba.com doesn't answer cloud IPs. | — |
+| Lambda or EC2 to fetch NBA data | stats.nba.com doesn't answer cloud IPs. | none |
 | KMS customer-managed key on the bucket | The data is public stats, and SSE-S3 is enough. | $1/month plus requests |
 | Athena / S3 Tables over the shot files | Seven gzipped files that pandas reads in seconds. | per query |
 | AWS WAF on the CloudFront distribution | It would rate-limit one cached static file; the budget alert covers runaway use. | ≈ $6/month |
@@ -297,7 +297,7 @@ checks the app as shipped against this season's finished matchup weeks:
 1. It rebuilds this season's projections week by week from ESPN's games so far, the same way as for
    past seasons, and uploads them to `sims/inputs/inputs_<season>.json.gz`.
 2. `{"action": "report"}` to `courtside-sims` scores every synthetic league played so far through
-   those weeks (the pool, `sims/results/daily-<season>-w<weeks>/`, settings `"app"`) and writes
+   those weeks (the pool, `sims/results/daily-<season>-w<weeks>-<version>/`, settings `"app"`) and writes
    `sims/daily/<season>/<day>.json` and `latest.json`: Brier score, log loss and calibration of the
    weekly win odds, how often the 80% ranges held, and the bias of projected scores, overall and week
    by week.
@@ -309,8 +309,8 @@ checks the app as shipped against this season's finished matchup weeks:
 The batch is sized to a budget (since 2026-11-14): `BUDGET_GBS` = 75,000 GB-seconds a run since
 2026-11-28 (37,500 before that, and 25,000 for the first run, 6:30 PM on 2026-11-14), stepping down to
 `LATER_BUDGET_GBS` = 37,500 from `STEP_DOWN` (2027-02-01, US Eastern) so the credits last, divided by what a
-league costs, `GBS_PER_LEAGUE_WEEK` per finished week (6.5, measured; see Cost), so about 11,500 leagues
-a run after week 1 and about 600 by week 19, never fewer than 32. Each league simulates every
+league costs, `GBS_PER_LEAGUE_WEEK` per finished week (7.3; see Cost), so about 10,300 leagues
+a run after week 1 and about 270 by week 19 (on the smaller budget), never fewer than 32. Each league simulates every
 matchup with 10,000 draws, as the app does (the study uses 2,000). A pool stops growing at 100,000
 leagues, which only week 1's pool reaches. The report reads the pool one file at a time into columns
 of numbers (`WeeklyRows` in `backtest_sims.py`), so its memory stays small: 11,530 leagues of week 5
@@ -360,7 +360,10 @@ Since 2026-11-01 the PC no longer needs AWS rights for this. The `run-daily-sims
 key in 1b can again only replace `live_<season>.json.gz`.
 
 **After a release.** Both functions run the code from the package they were deployed with, so rebuild
-and redeploy both after a release that changes `fbb/` or these scripts: build from `main`'s tree,
+and redeploy both after a release that changes `fbb/` or these scripts, `courtside-sims` first (older sims
+code can't always read the inputs a newer `courtside-daily-prep` writes: 7.2.2's can't read 7.4's). When the
+release changes what the sims play or how they're scored, set `ENGINE` in `daily_sims.py` to its version: it's part
+of the pool's name, so the week's report doesn't mix two versions. Build from `main`'s tree,
 upload over `sims/code/sims_lambda.zip` and `sims/code/daily_prep.zip`, then
 `aws lambda update-function-code --function-name <name> --s3-bucket <bucket> --s3-key <key>
 --s3-object-version <the upload's version>`.
@@ -401,7 +404,8 @@ Feb 1 and about $30 on 2027-03-31. Check the balance against that pace now and t
 `daily_sims.py` and redeploy `courtside-daily-prep`. `GBS_PER_LEAGUE_WEEK` comes from two
 2-league canaries on 2026-11-14 in
 week 3, at 10,000 draws: 13.6 s billed cold and 12.4 s warm at 2.94 GB, so 6.7 and 6.1 GB-seconds a
-league-week (the first estimate, 9.5, would have spent about $14 a month). If a run's REPORT lines in
+league-week (the first estimate, 9.5, would have spent about $14 a month). It was 6.5 until 7.4, whose
+engine takes 9 to 16% longer a league on a PC: 7.3 is that estimate, to check once 7.4 runs there. If a run's REPORT lines in
 `/aws/lambda/courtside-sims` add up to much more or less than `BUDGET_GBS`, change it and
 redeploy `courtside-daily-prep`. To spend less,
 lower `BUDGET_GBS`; to stop the growth, set it to 0 (each run then adds 32 leagues). `courtside-daily-prep` adds 40 s to a few minutes at 1 GB a morning plus

@@ -2,27 +2,34 @@
 
 Points leagues
   ROS points = FP/G x expected remaining games (schedule x availability x injury)
-  VORP       = (FP/G - replacement FP/G) x expected remaining games, where the
-               replacement level is what a manager can actually pick up: the
-               median FP/G of the five best free agents.
+  VORP       = ROS points - what the same roster spot would bring from the
+               waiver wire: the median ROS points of the five best healthy free
+               agents. A replacement plays his own games, so the ones a player
+               misses count against him. A player who can sit in an IR slot
+               leaves his spot free meanwhile, so the bar drops by the share of
+               the games left that he's out.
 
 Category leagues
   G-scores (Rosenof 2023): like Z-scores, but the denominator includes the
   week-to-week noise of each category, so volatile categories (steals,
   blocks) are not over-rewarded:  G_c = (x_c - mu_c) / sqrt(sigma_c^2 + tau_c^2 / G)
   with sigma_c the spread of per-game means across rosterable players, tau_c^2
-  the per-game variance (Poisson approximation) and G ~ 3.5 games per week.
+  the per-game variance (of the box-score model the simulator draws from,
+  fbb/boxscore.py) and G ~ 3.5 games per week.
   Percentage categories use volume-weighted impact: makes - attempts x league %.
+  G-scores compare a player with the average rostered one, so they can't be added up over games: an extra game
+  by a below-average player still adds rebounds. What a start is worth (``value_pg``) is measured from zero
+  instead, what a team gets from a game nobody plays: the same categories over the same denominators.
 """
 
 from __future__ import annotations
 
-import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .constants import LOWER_IS_BETTER, RATIO_STATS
+from .boxscore import LOADINGS, CategoryScale, week_moments
+from .constants import IR_STATUSES
 
 if TYPE_CHECKING:
     from .context import AnalysisContext
@@ -30,78 +37,75 @@ if TYPE_CHECKING:
 GAMES_PER_WEEK = 3.5
 
 
-def _cat_value(per_game: dict[str, float], cat: str, league_pct: dict[str, float]) -> float:
-    if cat in RATIO_STATS:
-        num, den = RATIO_STATS[cat]
-        made = per_game.get(num, 0.0) if num != "EFGM" else per_game.get("FGM", 0.0) + 0.5 * per_game.get("3PM", 0.0)
-        return made - per_game.get(den, 0.0) * league_pct.get(cat, 0.0)
-    return per_game.get(cat, 0.0)
-
-
 class CategoryValuer:
     def __init__(self, ctx: "AnalysisContext"):
-        self.ctx = ctx
         self.cats = ctx.scoring.categories
-        projs = list(ctx.proj.values())
+        self.ctx = ctx
         n_pool = max(50, ctx.s.settings.team_count * 13)
-        pool = sorted(projs, key=lambda p: -(p.fp_pg * p.availability))[:n_pool]
-        self.league_pct: dict[str, float] = {}
-        for cat in self.cats:
-            if cat in RATIO_STATS:
-                num, den = RATIO_STATS[cat]
-                m = sum((p.per_game.get("FGM", 0) + 0.5 * p.per_game.get("3PM", 0)) if num == "EFGM"
-                        else p.per_game.get(num, 0) for p in pool)
-                a = sum(p.per_game.get(den, 0) for p in pool)
-                self.league_pct[cat] = m / a if a else 0.0
-        self.mu: dict[str, float] = {}
-        self.denom: dict[str, float] = {}
-        for cat in self.cats:
-            vals = np.array([_cat_value(p.per_game, cat, self.league_pct) for p in pool])
-            mu, sigma2 = float(vals.mean()), float(vals.var())
-            if cat in RATIO_STATS:
-                _, den = RATIO_STATS[cat]
-                pct = self.league_pct.get(cat, 0.0)
-                tau2 = float(np.mean([p.per_game.get(den, 0) * pct * (1 - pct) for p in pool]))
-            else:
-                tau2 = float(np.mean(np.abs(vals))) * 1.3  # overdispersed Poisson
-            self.mu[cat] = mu
-            self.denom[cat] = math.sqrt(sigma2 + tau2 / GAMES_PER_WEEK) or 1.0
-        self._cache: dict[str, dict[str, float]] = {}
+        pool = [p.player_id for p in sorted(ctx.proj.values(), key=lambda p: -(p.fp_pg * p.availability))[:n_pool]]
+        lines = np.array([self._line(pid) for pid in pool])
+        # What a player adds to each category: its count, or for a percentage his makes less the pool's rate on
+        # his attempts. Signed so that more is always better.
+        self.impact = CategoryScale(self.cats).impact(lines.sum(axis=0))
+        values = lines @ self.impact.T
+        one = np.ones(1)
+        noise = np.zeros(len(self.cats))
+        for pid in pool:
+            rates, shock = ctx.events(pid)
+            _, cov = week_moments(rates[None], np.array([shock]), one, one, np.zeros(1), 0.0, 0.0)
+            noise += np.einsum("ci,ij,cj->c", self.impact, cov, self.impact) / len(pool)
+        self.mu = values.mean(axis=0)
+        self.denom = np.sqrt(values.var(axis=0) + np.maximum(noise, 0.0) / GAMES_PER_WEEK)
+        self.denom[self.denom <= 0] = 1.0  # a category nothing here projects
+
+    def _line(self, pid: str) -> np.ndarray:
+        """His projected box score (boxscore.STATS order)."""
+        return self.ctx.events(pid)[0] @ LOADINGS
 
     def gscores(self, pid: str) -> dict[str, float]:
-        if pid in self._cache:
-            return self._cache[pid]
-        pg = self.ctx.proj[pid].per_game
-        out = {}
-        for cat in self.cats:
-            g = (_cat_value(pg, cat, self.league_pct) - self.mu[cat]) / self.denom[cat]
-            out[cat] = -g if cat in LOWER_IS_BETTER else g
-        self._cache[pid] = out
-        return out
+        g = (self.impact @ self._line(pid) - self.mu) / self.denom
+        return {c: float(v) for c, v in zip(self.cats, g)}
 
     def value_pg(self, pid: str) -> float:
-        # Shift so a replacement-level player is ~0 and values stay positive for lineup weights.
-        return max(0.01, sum(self.gscores(pid).values()) + len(self.cats) * 0.5)
+        """What one of his starts adds to a team's week, in the G-score's units, against an empty slot. Barely
+        above zero for a player who'd cost his team more than he adds."""
+        return max(0.01, float((self.impact @ self._line(pid) / self.denom).sum()))
+
+
+def healthy_free_agents(ctx: "AnalysisContext") -> list[str]:
+    """Free agents a team can put to use: not listed out, nor set to miss 3 games or more."""
+    return [p.id for p in ctx.s.free_agents() if p.id in ctx.proj and p.injury_status not in IR_STATUSES
+            and ctx.proj[p.id].games_out < 3]
 
 
 def replacement_fp(ctx: "AnalysisContext") -> float:
-    fas = [ctx.value_pg[p.id] for p in ctx.s.free_agents() if p.id in ctx.proj and ctx.proj[p.id].games_out < 3]
-    fas.sort(reverse=True)
-    top = fas[:5]
+    top = sorted((ctx.value_pg[p] for p in healthy_free_agents(ctx)), reverse=True)[:5]
+    return float(np.median(top)) if top else 0.0
+
+
+def replacement_ros(ctx: "AnalysisContext") -> float:
+    """What a roster spot brings from the waiver wire over the rest of the season: the median of the five best
+    healthy free agents by rest-of-season value."""
+    top = sorted((ctx.value_pg[p] * ctx.output_games(p) for p in healthy_free_agents(ctx)), reverse=True)[:5]
     return float(np.median(top)) if top else 0.0
 
 
 def player_values(ctx: "AnalysisContext") -> dict[str, dict]:
-    repl = replacement_fp(ctx)
+    repl = replacement_ros(ctx)
+    has_ir = ctx.s.settings.roster_slots.get("IR", 0) > 0
     out = {}
     for pid, pr in ctx.proj.items():
         games = ctx.expected_games(pid)
         output = ctx.output_games(pid)  # his first games of the season count at their opening dip
         v = ctx.value_pg[pid]
+        bar = repl
+        if has_ir and ctx.s.players[pid].injury_status in IR_STATUSES:
+            left = sum(d in ctx.team_days.get(ctx.s.players[pid].pro_team, ()) for d in ctx.days)
+            bar *= max(0.0, 1.0 - pr.games_lost / left) if left else 0.0
         out[pid] = {
             "value_pg": v,
             "ros_games": games,
             "ros_value": v * output,
-            "vorp": v * output - repl * games,
+            "vorp": v * output - bar,
         }
     return out

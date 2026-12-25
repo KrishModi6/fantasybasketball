@@ -7,10 +7,12 @@ import pytest
 
 from factories import make_snapshot
 from fbb import context
+from fbb.boxscore import STATS, week_moments
 from fbb.context import AnalysisContext
 from fbb.matchup_sim import EVENTS, MatchupSimulator, event_rates, events_to_stats, fp_weights, week_options
 from fbb.models import ScoringSettings
 from fbb.projections import ProjectionEngine
+from fbb.rosters import season_windows
 
 
 def _ctx(categories: bool = False) -> AnalysisContext:
@@ -44,6 +46,13 @@ def test_player_spread_is_calibrated():
     assert fp.std() == pytest.approx(pr.fp_sd, rel=0.05)
 
 
+def test_a_double_double_is_a_yes_or_no_whatever_the_night_is_like():
+    rates = np.array([event_rates({"FGA": 15, "FGM": 7, "REB": 11, "DD": 0.8})])
+    one, dd, pts = np.ones(1), STATS.index("DD"), STATS.index("PTS")
+    _, cov = week_moments(rates, np.array([0.3]), one, one, 0 * one, player_cv=0.0, team_cv=0.0)
+    assert cov[dd, dd] == pytest.approx(0.8 * 0.2) and cov[dd, pts] == 0 < cov[pts, pts]
+
+
 def test_points_matchup_probabilities_and_consistency():
     ctx = _ctx()
     mp = 2
@@ -51,7 +60,7 @@ def test_points_matchup_probabilities_and_consistency():
     a, b = r["teams"]
     assert a["win_prob"] + b["win_prob"] + r["tie_prob"] == pytest.approx(1.0)
     assert a["win_prob"] > 0.5  # team 1 is built stronger
-    analytic = ctx.project_window(ctx.team_roster(1), ctx.matchup_days(mp)).mean
+    analytic = season_windows(ctx)[1].by_mp[mp][0]
     assert a["mean"] == pytest.approx(analytic, rel=0.05)
     assert sum(a["hist"]) == 6000 and len(r["bins"]) == len(a["hist"]) + 1
     assert a["p10"] <= a["median"] <= a["p90"]

@@ -472,7 +472,7 @@ function AssistantConversation({ scope }: { scope: string }) {
             <strong>{connection}</strong>
             {status.data && <PersonalKeySettings status={status.data} />}
             <p className="assistant-privacy"><ShieldCheck size={16} aria-hidden="true" /> <span>
-              When you ask a question, its text and the league calculations used to answer it go to OpenAI
+              When you ask a question, its text and the league details used to answer it, including team and manager names, go to OpenAI
               {enabled ? ` ${via}` : ""}. Conversation history is stored on this device for your account and league.
             </span></p>
             <div><button className="btn" onClick={closeSettings}>Done</button></div>

@@ -5,9 +5,11 @@ variance accumulated from every expected start in ``AnalysisContext.project_wind
 (sum of many independent player-games -> CLT), so
     P(A beats B) = Phi((mu_A - mu_B) / sqrt(var_A + var_B)).
 
-Category leagues: each category total is approximated as Normal (percentages
-via the delta method), giving per-category win probabilities; the matchup
-result is the Poisson-binomial count of categories won (ties split).
+Category leagues: a team's box-score totals for the week are jointly Normal with
+the mean and covariance of fbb/boxscore.py (percentages via the delta method). The
+categories are decided together, on draws from that joint distribution, because they
+aren't independent: a week with more games lifts points, rebounds and turnovers at
+once. Whole-number categories can tie.
 
 The headline "power score" is an all-play win rate (each team vs. every other
 team, every week), which removes schedule luck: mostly the expected one over the
@@ -20,25 +22,35 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from itertools import combinations
 
 import numpy as np
 
-from .constants import LOWER_IS_BETTER, RATIO_STATS
+from .boxscore import STATS, CategoryScale, stat_vector
+from .constants import RATIO_STATS
 from .context import AnalysisContext, WindowResult
+from .rosters import season_roster, season_windows
+from .uncertainty import normal_cdf
 
 
-def normal_cdf(z: float) -> float:
-    """Standard normal CDF. erfc keeps precision in the tails."""
-    return 0.5 * math.erfc(-z / math.sqrt(2.0))
+_erfc = np.frompyfunc(math.erfc, 1, 1)
+
+
+def normal_cdf_all(z: np.ndarray) -> np.ndarray:
+    """normal_cdf of every element."""
+    return 0.5 * _erfc(-z / math.sqrt(2.0)).astype(float)
 
 
 N_SIMS = 5000
+# Draws used to decide a category matchup, the same ones for every matchup (and their mirror images), so two
+# rosters are compared on equal luck. The sampling error of a win chance is under a point.
+CATEGORY_DRAWS = 4000
 WINNERS_BRACKET = "WINNERS_BRACKET"  # ESPN's playoffTierType for a championship-bracket game
-# Points leagues: how far a team's projected level can be off for the whole rest of the season (injuries,
-# trades and form that the weekly spread treats as independent). Each simulated season draws one level
-# per team. Without it playoff odds were far too sure (calibration slope 0.49); at 0.10 the slope is 0.93
-# and the Brier score 9% lower (scripts/backtest_sims.py). Draft-day odds are still a little too sure.
+# How far a team's projected level can be off for the whole rest of the season (injuries, trades and form that the
+# weekly spread treats as independent). Each simulated season draws one level per team. Without it playoff odds were
+# far too sure (calibration slope 0.49); at 0.10 the slope is 0.93 and the Brier score 9% lower
+# (scripts/backtest_sims.py). Draft-day odds are still a little too sure.
 SEASON_TEAM_CV = 0.10
 # Both power scores count the weeks played for this much of the share of the regular season they make up (so by
 # the last week they're half of it) and the projection for the rest. Until 7.2.1 it was the head-to-head record
@@ -47,6 +59,9 @@ SEASON_TEAM_CV = 0.10
 # rest of the season 66.8%, and over the next three weeks 68.8% (docs/METHODOLOGY.md, section 3).
 SEASON_WEIGHT = 0.5
 NEAR_WEEKS = 3  # the power score that ranks teams looks this many weeks ahead, the current one included
+FORM_WEEKS = 3  # recent form: the last this many weeks played
+RANKING_METHOD = 1  # raise it whenever the ranking formula changes: saved ranks are only compared within one method
+CATEGORY_EDGE = 0.08  # a category this far from even against the rest of the league is a strength or a weakness
 
 
 @dataclass
@@ -65,6 +80,8 @@ class TeamStrength:
     season_pct: float | None = None  # win rate in the weeks played, ties as half (None before any)
     season_basis: str | None = None  # what season_pct is: "all_play", or "record" without weekly scores
     season_weight: float = 0.0  # how much of both scores season_pct is
+    recent_form: float | None = None  # all-play win rate in the last FORM_WEEKS weeks played; not in the ranking
+    form_weeks: int = 0  # how many weeks that is
     ppw: float = 0.0
     ppw_vs_avg: float = 0.0
     luck_ppw: float | None = None  # pts/week its players ran above (+) or below (-) their xFP; None without tracking
@@ -99,76 +116,101 @@ class MatchupModel:
     def __init__(self, ctx: AnalysisContext, results: dict[int, WindowResult]):
         self.ctx = ctx
         self.results = results
-        # Points already scored in an undecided week: this week's so far, or the final score of a week that's
-        # over but has no result in the league yet (which then decides it).
+        # Points or category stats already accrued in an undecided matchup period.
         self.partial: dict[tuple[int, int], float] = {}
+        self.partial_stats: dict[tuple[int, int], dict[str, float]] = {}
+        self.scale = None if ctx.is_points else CategoryScale(ctx.scoring.categories)
+        self._weeks: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         cur = ctx.s.current_matchup_period
-        if ctx.is_points:
-            for m in ctx.s.matchups:
-                if m.matchup_period <= cur and m.winner == "UNDECIDED":
+        for m in ctx.s.matchups:
+            if m.matchup_period <= cur and m.winner == "UNDECIDED":
+                if ctx.is_points:
                     self.partial[(m.home_team_id, m.matchup_period)] = m.home_score
                     if m.away_team_id is not None:
                         self.partial[(m.away_team_id, m.matchup_period)] = m.away_score
+                self.partial_stats[(m.home_team_id, m.matchup_period)] = dict(m.home_stats)
+                if m.away_team_id is not None:
+                    self.partial_stats[(m.away_team_id, m.matchup_period)] = dict(m.away_stats)
 
-    def parts(self, team_id: int, mp: int) -> tuple[float, float, float]:
+    def parts(self, team_id: int, mp: int, window: WindowResult | None = None) -> tuple[float, float, float]:
         """A week's score in two parts, and its variance: the points still to come (projected) and the points
-        already scored (fixed). Only the first can still turn out differently."""
-        m, v = self.results[team_id].by_mp.get(mp, [0.0, 0.0])
+        already scored (fixed). Only the first can still turn out differently. ``window`` is a roster the team might
+        have instead."""
+        m, v = (window or self.results[team_id]).by_mp.get(mp, [0.0, 0.0])
         return m, self.partial.get((team_id, mp), 0.0), v
 
-    def dist(self, team_id: int, mp: int) -> tuple[float, float]:
-        m, scored, v = self.parts(team_id, mp)
-        return m + scored, v
+    def dist(self, team_id: int, mp: int, window: WindowResult | None = None) -> tuple[float, float]:
+        """A week's projected score and its variance, judged on its own (with the season's end less certain)."""
+        m, scored, v = self.parts(team_id, mp, window)
+        return m + scored, v + (self.ctx.late_week_cv(mp) * m) ** 2
 
-    def cat_probs(self, a: int, b: int, mp: int) -> dict[str, float]:
-        cats = self.ctx.scoring.categories
-        sa = self.results[a].stats_by_mp.get(mp, {})
-        sb = self.results[b].stats_by_mp.get(mp, {})
-        va = self.results[a].stat_var_by_mp.get(mp, {})
-        vb = self.results[b].stat_var_by_mp.get(mp, {})
-        out = {}
-        for c in cats:
-            if c in RATIO_STATS:
-                num, den = RATIO_STATS[c]
-                ma, aa = _made(sa, num), sa.get(den, 0.0)
-                mb, ab = _made(sb, num), sb.get(den, 0.0)
-                if aa <= 0 or ab <= 0:
-                    out[c] = 0.5
-                    continue
-                pa, pb = ma / aa, mb / ab
-                # Delta method: Var(M/A) ~ Var(M)/A^2 + p^2 Var(A)/A^2 - 2p Cov/A^2 (binomial makes given attempts)
-                var_a = (aa * pa * (1 - pa) + 0.15 * va.get(den, aa) * pa * pa) / aa ** 2
-                var_b = (ab * pb * (1 - pb) + 0.15 * vb.get(den, ab) * pb * pb) / ab ** 2
-                z = (pa - pb) / math.sqrt(max(var_a + var_b, 1e-9))
-            else:
-                key = c
-                z = (sa.get(key, 0.0) - sb.get(key, 0.0)) / math.sqrt(max(va.get(key, 0.0) + vb.get(key, 0.0), 1e-6))
-                if c in LOWER_IS_BETTER:
-                    z = -z
-            out[c] = normal_cdf(z)
-        return out
+    # -- category leagues ------------------------------------------------------
+    def category_week(self, team_id: int, mp: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """A team's week in each category: the projected final value (what's counted so far included), how much
+        of it moves with the team's level (nothing already counted does), and the covariance between categories."""
+        key = (team_id, mp)
+        if key not in self._weeks:
+            self._weeks[key] = self.roster_week(team_id, mp, self.results[team_id])
+        return self._weeks[key]
+
+    def roster_week(self, team_id: int, mp: int, window: WindowResult) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """category_week for a roster the team might have instead (a window projected with other players)."""
+        scored = stat_vector(self.partial_stats.get((team_id, mp), {}))
+        mean, cov = window.moments.get(mp) or (np.zeros(len(STATS)), np.zeros((len(STATS), len(STATS))))
+        value, slope = self.scale.values(mean + scored)
+        return value, slope @ mean, slope @ cov @ slope.T
+
+    def _category_gap(self, a: int, b: int, mp: int, alone: bool = True) -> tuple[np.ndarray, np.ndarray]:
+        """Mean and covariance of a's lead over b in each category, signed so that ahead is positive. ``alone``:
+        the week is judged on its own, not inside a simulated season that already draws each team's level."""
+        va, sa, ca = self.category_week(a, mp)
+        vb, sb, cb = self.category_week(b, mp)
+        late = self.ctx.late_week_cv(mp) if alone else 0.0
+        if late:
+            ca, cb = ca + late ** 2 * np.outer(sa, sa), cb + late ** 2 * np.outer(sb, sb)
+        sign = self.scale.sign
+        gap, cov = sign * (va - vb), (ca + cb) * np.outer(sign, sign)
+        unknown = ~self.scale.modelled  # a category the box-score model doesn't cover is a coin flip, not a tie
+        gap[unknown], cov[unknown, :], cov[:, unknown] = 0.0, 0.0, 0.0
+        cov[unknown, unknown] = 1.0
+        return gap, cov
+
+    def _step(self) -> np.ndarray:
+        return np.where(self.scale.modelled, self.scale.step, 0.0)
+
+    def category_margin(self, a: int, b: int, mp: int, noise: np.ndarray, level_a=None, level_b=None) -> np.ndarray:
+        """Categories won by a minus those won by b, for each row of ``noise`` (standard Normal, one column a
+        category). ``level_a`` and ``level_b`` scale what each team has still to produce, a row at a time."""
+        gap, cov = self._category_gap(a, b, mp, alone=level_a is None)
+        w, vec = np.linalg.eigh(cov)
+        lead = gap + noise @ (vec * np.sqrt(np.maximum(w, 0.0))).T
+        for tid, level, side in ((a, level_a, 1.0), (b, level_b, -1.0)):
+            if level is not None:
+                lead = lead + np.outer(level - 1.0, side * self.scale.sign * self.category_week(tid, mp)[1])
+        step = self._step()
+        return (lead > step + 1e-12).sum(axis=1) - (lead < -step - 1e-12).sum(axis=1)
 
     def p_win(self, a: int, b: int, mp: int) -> float:
+        """Chance a beats b in a week, a tie as half."""
         if self.ctx.is_points:
             ma, va = self.dist(a, mp)
             mb, vb = self.dist(b, mp)
             return normal_cdf((ma - mb) / math.sqrt(max(va + vb, 1.0)))
-        probs = list(self.cat_probs(a, b, mp).values())
-        dist = np.zeros(len(probs) + 1)
-        dist[0] = 1.0
-        for p in probs:  # Poisson-binomial DP
-            dist[1:] = dist[1:] * (1 - p) + dist[:-1] * p
-            dist[0] *= 1 - p
-        n = len(probs)
-        wins = dist[np.arange(n + 1) > n / 2].sum()
-        ties = dist[n // 2] if n % 2 == 0 else 0.0
-        return float(wins + 0.5 * ties)
+        margin = self.category_margin(a, b, mp, _draws(len(self.scale.categories)))
+        return float((margin > 0).mean() + 0.5 * (margin == 0).mean())
+
+    def categories_won(self, a: int, b: int, mp: int) -> tuple[float, float]:
+        """How many categories each team should win in a week. One that ends level counts for neither."""
+        gap, cov = self._category_gap(a, b, mp)
+        sd = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+        ours, theirs = (float(normal_cdf_all((lead - self._step()) / sd).sum()) for lead in (gap, -gap))
+        return ours, theirs
 
 
-def _made(stats: dict[str, float], num: str) -> float:
-    if num == "EFGM":
-        return stats.get("FGM", 0.0) + 0.5 * stats.get("3PM", 0.0)
-    return stats.get(num, 0.0)
+@lru_cache(maxsize=8)
+def _draws(n: int) -> np.ndarray:
+    half = np.random.default_rng(20261).standard_normal((CATEGORY_DRAWS // 2, n))
+    return np.vstack([half, -half])
 
 
 def team_windows(ctx: AnalysisContext, rosters: dict[int, list[str]] | None = None) -> dict[int, WindowResult]:
@@ -177,6 +219,81 @@ def team_windows(ctx: AnalysisContext, rosters: dict[int, list[str]] | None = No
         roster = rosters[t.id] if rosters and t.id in rosters else ctx.team_roster(t.id)
         out[t.id] = ctx.project_window(roster, team_id=t.id)
     return out
+
+
+class AllPlay:
+    """A roster against every other team in the league, in each week left: the yardstick for what a change to a
+    roster is worth. It doesn't depend on who a team happens to play, and it's in the terms a league is won in."""
+
+    def __init__(self, ctx: AnalysisContext, windows: dict[int, WindowResult]):
+        self.ctx = ctx
+        self.mm = MatchupModel(ctx, windows)
+        self.mps = ctx.remaining_mps()
+        self.ids = [t.id for t in ctx.s.teams]
+        if ctx.is_points:
+            weeks = [[self.mm.dist(t, mp) for mp in self.mps] for t in self.ids]
+            self.value = np.array([[m for m, _ in w] for w in weeks]).reshape(len(self.ids), len(self.mps))
+            self.var = np.array([[v for _, v in w] for w in weeks]).reshape(len(self.ids), len(self.mps))
+        else:
+            weeks = [[self.mm.category_week(t, mp) for mp in self.mps] for t in self.ids]
+            shape = (len(self.ids), len(self.mps), len(self.mm.scale.categories))
+            self.value = np.array([[v for v, _, _ in w] for w in weeks]).reshape(shape)
+            self.var = np.array([[np.diag(c) for _, _, c in w] for w in weeks]).reshape(shape)
+
+    def _others(self, team_id: int) -> np.ndarray:
+        return np.array([t != team_id for t in self.ids])
+
+    def categories(self, team_id: int, window: WindowResult) -> np.ndarray:
+        """Share of the league's other teams this roster beats in each category (columns), a tie as half, in each
+        week left (rows). A row added up is the categories it wins that week."""
+        scale = self.mm.scale
+        if not self.mps or len(self.ids) < 2:
+            return np.zeros((len(self.mps), len(scale.categories)))
+        own = [self.mm.roster_week(team_id, mp, window) for mp in self.mps]
+        others = self._others(team_id)
+        gap = scale.sign * (np.array([v for v, _, _ in own]) - self.value[others])
+        sd = np.sqrt(np.maximum(np.array([np.diag(c) for _, _, c in own]) + self.var[others], 1e-12))
+        share = 0.5 * (1.0 + normal_cdf_all((gap - scale.step) / sd) - normal_cdf_all((-gap - scale.step) / sd))
+        return np.where(scale.modelled, share.mean(axis=0), 0.5)
+
+    def output(self, team_id: int, window: WindowResult) -> float:
+        """What a roster produces the rest of the season: fantasy points, or categories won in a category league."""
+        return window.mean if self.ctx.is_points else float(self.categories(team_id, window).sum())
+
+    def per_value(self) -> float:
+        """Categories a week that one unit of player value (CategoryValuer.value_pg x starts) adds, on average over
+        the league's teams, weeks and categories: the slope of ``categories`` near where teams really are."""
+        scale, valuer = self.mm.scale, self.ctx.cat_valuer
+        if not self.mps or len(self.ids) < 2 or valuer is None:
+            return 0.0
+        attempts = {}  # a percentage moves by makes above average over the attempts taken
+        for i, c in enumerate(scale.categories):
+            if scale.ratio[i]:
+                den = STATS.index(RATIO_STATS[c][1])
+                n = [self.mm.results[t].moments[mp][0][den] for t in self.ids for mp in self.mps if mp in self.mm.results[t].moments]
+                attempts[i] = max(float(np.mean(n)) if n else 1.0, 1.0)
+        slopes = []
+        a, b = np.nonzero(~np.eye(len(self.ids), dtype=bool))
+        for i in np.nonzero(scale.modelled)[0]:
+            gap, var = self.value[a, :, i] - self.value[b, :, i], self.var[a, :, i] + self.var[b, :, i]
+            open_ = var > 1e-9  # a week with nothing left to play can't be changed
+            if open_.any():
+                density = np.exp(-0.5 * gap[open_] ** 2 / var[open_]) / np.sqrt(2 * math.pi * var[open_])
+                slopes.append(float(density.mean()) * valuer.denom[i] / attempts.get(i, 1.0))
+        return float(np.mean(slopes)) if slopes else 0.0
+
+    def win_chance(self, team_id: int, window: WindowResult) -> float:
+        """Chance this roster wins an average week against an average team in the league."""
+        if not self.mps or len(self.ids) < 2:
+            return 0.5
+        if self.ctx.is_points:
+            own = np.array([self.mm.dist(team_id, mp, window) for mp in self.mps])
+            others = self._others(team_id)
+            sd = np.sqrt(np.maximum(own[:, 1] + self.var[others], 1.0))
+            return float(normal_cdf_all((own[:, 0] - self.value[others]) / sd).mean())
+        mm = MatchupModel(self.ctx, {**self.mm.results, team_id: window})
+        mm._weeks = {k: v for k, v in self.mm._weeks.items() if k[0] != team_id}
+        return float(np.mean([mm.p_win(team_id, o, mp) for o in self.ids if o != team_id for mp in self.mps]))
 
 
 def remaining_schedule(ctx: AnalysisContext) -> list[tuple[int, int, int]]:
@@ -216,6 +333,25 @@ def remaining_schedule(ctx: AnalysisContext) -> list[tuple[int, int, int]]:
     return out
 
 
+def _head_to_head(ctx: AnalysisContext, col: dict[int, int]) -> np.ndarray | None:
+    """Regular-season results so far as wins of each team (row) over each other one, a tie as half. None when the
+    league doesn't list its results, or counts every category as a game."""
+    s = ctx.s
+    done = [m for m in s.matchups if m.winner != "UNDECIDED" and m.away_team_id is not None
+            and m.matchup_period <= s.settings.regular_season_matchups]
+    if ctx.scoring.each_category or (not done and any(t.wins + t.losses for t in s.teams)):
+        return None
+    beat = np.zeros((len(col), len(col)))
+    for m in done:
+        a, b = col.get(m.home_team_id), col.get(m.away_team_id)
+        if a is None or b is None:
+            continue
+        home = {"HOME": 1.0, "AWAY": 0.0}.get(m.winner, 0.5)
+        beat[a, b] += home
+        beat[b, a] += 1.0 - home
+    return beat
+
+
 def round_robin(ids: list[int]) -> list[list[tuple[int, int]]]:
     teams = list(ids)
     if len(teams) % 2:
@@ -233,39 +369,53 @@ def round_robin(ids: list[int]) -> list[list[tuple[int, int]]]:
     return rounds
 
 
-def simulate_season(ctx: AnalysisContext, mm: MatchupModel, n: int = N_SIMS, seed: int = 11,
-                    ppw: dict[int, float] | None = None) -> dict[int, dict]:
+def simulate_season(ctx: AnalysisContext, mm: MatchupModel, n: int = N_SIMS, seed: int = 11) -> dict[int, dict]:
     rng = np.random.default_rng(seed)
     ids = [t.id for t in ctx.s.teams]
     col = {tid: i for i, tid in enumerate(ids)}
     T = len(ids)
-    won = np.zeros((n, T))  # wins in the games simulated
+    # In an each-category league every category is its own win, loss or tie in the standings.
+    per_week = len(ctx.scoring.categories) if ctx.scoring.each_category else 1
+    won = np.zeros((n, T))  # wins in the games simulated, a tie as half
+    beat = _head_to_head(ctx, col)  # wins of each team over each other one, this season
+    beat = np.tile(beat, (n, 1, 1)) if beat is not None else None
     left = {tid: 0 for tid in ids}
-    pcache: dict[tuple, float] = {}
-    level = 1 + SEASON_TEAM_CV * rng.standard_normal((n, T)) if SEASON_TEAM_CV > 0 and ctx.is_points else None
+    level = 1 + SEASON_TEAM_CV * rng.standard_normal((n, T))
     for mp, a, b in remaining_schedule(ctx):
-        if level is not None:
-            a_wins = _margin(mm, a, b, mp, level[:, col[a]], level[:, col[b]], rng) > 0
+        ca, cb = col[a], col[b]
+        if per_week > 1:
+            noise = rng.standard_normal((n, per_week))
+            share = 0.5 * (per_week + mm.category_margin(a, b, mp, noise, level[:, ca], level[:, cb]))
         else:
-            key = (a, b, mp)
-            if key not in pcache:
-                pcache[key] = mm.p_win(a, b, mp)
-            a_wins = rng.random(n) < pcache[key]
-        won[:, col[a]] += a_wins
-        won[:, col[b]] += ~a_wins
-        left[a] += 1
-        left[b] += 1
+            share = _wins(mm, a, b, mp, level[:, ca], level[:, cb], rng).astype(float)
+        won[:, ca] += share
+        won[:, cb] += per_week - share
+        if beat is not None:
+            beat[:, ca, cb] += share
+            beat[:, cb, ca] += per_week - share
+        left[a] += per_week
+        left[b] += per_week
     wins = won + np.array([t.wins + 0.5 * t.ties for t in ctx.s.teams])  # standings: a tie is half a win
     # Standings go by win percentage: with an odd number of teams some play a game fewer (a bye), and
     # counting wins gave each extra game about 8 points of playoff odds. With equal games it's the same order.
     games = np.array([t.wins + t.losses + t.ties + left[t.id] for t in ctx.s.teams], dtype=float)
     pct = wins / np.maximum(games, 1.0)
 
-    # Seeding: win percentage, then a tiebreak that favours stronger teams (proxy for H2H/points). The tiebreak
-    # stays below the smallest gap between two different percentages, so it only orders exact ties.
-    strength = np.array([ppw.get(tid, 0.0) if ppw else 0.0 for tid in ids])
-    tiebreak = strength / (strength.std() + 1e-9) * 0.01 + rng.random((n, T)) * 0.02
-    order = np.argsort(-(pct + tiebreak * 1e-3), axis=1)
+    # Seeding: win percentage, then the league's tiebreak. ESPN's default is the record among the tied teams, then
+    # total points, which here is what's been scored so far plus what's projected. Each step stays below the
+    # smallest gap the one before it can leave, so it only orders exact ties.
+    total = np.array([mm.results[tid].mean for tid in ids])
+    if ctx.is_points:
+        total = total + np.array([t.points_for for t in ctx.s.teams])
+    points = (total - total.min()) / (np.ptp(total) or 1.0)
+    points = points * 0.99 + rng.random((n, T)) * 0.01  # level on points too: either way
+    among = np.zeros((n, T))
+    if beat is not None and ctx.s.settings.playoff_seeding_tiebreaker == "H2H_RECORD":
+        tied = np.abs(pct[:, :, None] - pct[:, None, :]) < 1e-9
+        met = (beat + beat.transpose(0, 2, 1)) * tied
+        among = (beat * tied).sum(axis=2) / np.maximum(met.sum(axis=2), 1e-9)
+        among = np.where(met.sum(axis=2) > 0, among, 0.5)
+    order = np.argsort(-(pct + 1e-4 * among + 1e-7 * points), axis=1)
     k = min(ctx.s.settings.playoff_teams, T)
     playoff_mps = sorted(mp for mp in ctx.s.settings.matchup_periods if mp > ctx.s.settings.regular_season_matchups)
     # Once the league has its playoff bracket, the playoffs are played from where they stand: the teams still
@@ -293,7 +443,7 @@ def simulate_season(ctx: AnalysisContext, mm: MatchupModel, n: int = N_SIMS, see
             "proj_losses": games - t.ties - exp_wins,
             "proj_ties": t.ties,
             "proj_games": games,
-            "byes": max(0, reg - games),
+            "byes": max(0, reg - games // per_week),
             "playoff_odds": float(made.mean()),
             "title_odds": float((champion == c).mean()),
             "avg_seed": float(seed_pos[made].mean()) if made.any() else 0.0,
@@ -379,8 +529,17 @@ def _margin(mm: MatchupModel, a: int, b: int, mp: int, level_a, level_b, rng: np
     return (ma * level_a + sa) - (mb * level_b + sb) + noise
 
 
+def _wins(mm: MatchupModel, a: int, b: int, mp: int, level_a, level_b, rng: np.random.Generator) -> np.ndarray:
+    """Whether a beats b in each simulated season. A category matchup that ends level goes either way."""
+    if mm.ctx.is_points:
+        return _margin(mm, a, b, mp, level_a, level_b, rng) > 0
+    noise = rng.standard_normal((len(level_a), len(mm.scale.categories)))
+    margin = mm.category_margin(a, b, mp, noise, level_a, level_b)
+    return (margin > 0) | ((margin == 0) & (rng.random(len(margin)) < 0.5))
+
+
 def _simulate_bracket(seeds: np.ndarray, ids: list[int], mm: MatchupModel, playoff_mps: list[int],
-                      rng: np.random.Generator, level: np.ndarray | None = None) -> np.ndarray:
+                      rng: np.random.Generator, level: np.ndarray) -> np.ndarray:
     n, k = seeds.shape
     if k < 2:
         return seeds[:, 0] if k else np.full(n, -1)
@@ -394,61 +553,73 @@ def _simulate_bracket(seeds: np.ndarray, ids: list[int], mm: MatchupModel, playo
 
 
 def _play_bracket(slots: np.ndarray, ids: list[int], mm: MatchupModel, playoff_mps: list[int],
-                  rng: np.random.Generator, level: np.ndarray | None = None,
+                  rng: np.random.Generator, level: np.ndarray,
                   decided: dict[tuple[int, frozenset], int] | None = None) -> np.ndarray:
     """Plays a bracket out from ``slots`` (simulations x slots of team columns, -1 a bye), one round per entry
     of ``playoff_mps``. A game in ``decided`` goes to its real winner."""
     col = {tid: c for c, tid in enumerate(ids)}
     rnd = 0
-    pc: dict[tuple, float] = {}
     while slots.shape[1] > 1:
         mp = playoff_mps[rnd] if rnd < len(playoff_mps) else (playoff_mps[-1] if playoff_mps else None)
         a, b = slots[:, 0::2], slots[:, 1::2]
         winner = np.where(b == -1, a, np.where(a == -1, b, -1))
-        need = winner == -1
-        for i, j in zip(*np.nonzero(need)):
-            ta, tb = ids[a[i, j]], ids[b[i, j]]
-            real = decided.get((mp, frozenset((ta, tb)))) if decided else None
-            if real is not None:
-                winner[i, j] = col[real]
-                continue
-            if level is not None and mp is not None:
-                a_won = _margin(mm, ta, tb, mp, level[i, a[i, j]], level[i, b[i, j]], rng) > 0
-                winner[i, j] = a[i, j] if a_won else b[i, j]
-                continue
-            key = (ta, tb, mp)
-            if key not in pc:
-                pc[key] = mm.p_win(ta, tb, mp) if mp is not None else 0.5
-            winner[i, j] = a[i, j] if rng.random() < pc[key] else b[i, j]
+        for j in range(winner.shape[1]):
+            # The simulations with the same two teams in this game, played together.
+            game = a[:, j] * len(ids) + b[:, j]
+            for key in np.unique(game[winner[:, j] == -1]):
+                rows = np.nonzero((game == key) & (winner[:, j] == -1))[0]
+                ca, cb = int(a[rows[0], j]), int(b[rows[0], j])
+                real = decided.get((mp, frozenset((ids[ca], ids[cb])))) if decided else None
+                if real is not None:
+                    winner[rows, j] = col[real]
+                    continue
+                a_won = (rng.random(len(rows)) < 0.5 if mp is None else
+                         _wins(mm, ids[ca], ids[cb], mp, level[rows, ca], level[rows, cb], rng))
+                winner[rows, j] = np.where(a_won, ca, cb)
         slots = winner
         rnd += 1
     return slots[:, 0]
 
 
-def season_allplay(ctx: AnalysisContext) -> tuple[dict[int, float], int]:
-    """Each team's all-play win rate in the regular-season weeks played (its score against every other team's
-    that week, ties as half), and the number of those weeks. A team on a bye sits the week out, on both sides:
-    nobody sets a lineup for a week without a game. Empty for category leagues and sources without scores."""
+def weekly_allplay(ctx: AnalysisContext) -> dict[int, dict[int, float]]:
+    """Each team's all-play win rate in every regular-season week played, by week: its score against every other
+    team's that week, ties as half. A team on a bye sits the week out, on both sides: nobody sets a lineup for a
+    week without a game. Empty for category leagues and sources without scores."""
     if not ctx.is_points:
-        return {}, 0
+        return {}
     weeks: dict[int, dict[int, float]] = {}
     for m in ctx.s.matchups:
         if m.winner != "UNDECIDED" and m.away_team_id is not None \
                 and m.matchup_period <= ctx.s.settings.regular_season_matchups:
             week = weeks.setdefault(m.matchup_period, {})
             week[m.home_team_id], week[m.away_team_id] = m.home_score, m.away_score
-    weeks = {mp: week for mp, week in weeks.items() if any(week.values())}
-    rates: dict[int, list[float]] = {}
-    for week in weeks.values():
+    out: dict[int, dict[int, float]] = {}
+    for mp in sorted(weeks):
+        week = weeks[mp]
+        if not any(week.values()):
+            continue
+        out[mp] = {}
         for tid, score in week.items():
             others = [s for o, s in week.items() if o != tid]
-            rates.setdefault(tid, []).append(sum((score > s) + 0.5 * (score == s) for s in others) / len(others))
-    return {tid: float(np.mean(r)) for tid, r in rates.items()}, len(weeks)
+            out[mp][tid] = sum((score > s) + 0.5 * (score == s) for s in others) / len(others)
+    return out
+
+
+def season_allplay(ctx: AnalysisContext, last: int | None = None) -> tuple[dict[int, float], int]:
+    """Each team's average weekly_allplay over the weeks played (the ``last`` few of them, if given), and how many
+    weeks that is."""
+    weeks = weekly_allplay(ctx)
+    played = sorted(weeks)[-last:] if last else sorted(weeks)
+    rates: dict[int, list[float]] = {}
+    for mp in played:
+        for tid, rate in weeks[mp].items():
+            rates.setdefault(tid, []).append(rate)
+    return {tid: float(np.mean(r)) for tid, r in rates.items()}, len(played)
 
 
 def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | None = None,
                     with_sim: bool = True) -> list[TeamStrength]:
-    results = results or team_windows(ctx)
+    results = results or season_windows(ctx)
     mm = MatchupModel(ctx, results)
     reg = ctx.s.settings.regular_season_matchups
     cur = ctx.s.current_matchup_period
@@ -469,15 +640,25 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     # All-play expected win rate: over the next few weeks (this one counts what's already scored) and over the
     # rest of the regular season.
     pairs = list(combinations(ids, 2))
+    playing = {t for m in ctx.s.matchups if m.matchup_period == cur and m.away_team_id is not None
+               for t in (m.home_team_id, m.away_team_id)}
+    on_bye = set(ids) - playing if playing else set()
 
     def expected_allplay(mps: list[int]) -> dict[int, float]:
-        total = {tid: 0.0 for tid in ids}
+        total, met = {tid: 0.0 for tid in ids}, {tid: 0 for tid in ids}
         for mp in mps:
+            # Once this week is under way, a team on its bye has no score to compare: it sits the week out on
+            # both sides, as in season_allplay. Otherwise it sank in the rankings every day the others scored.
+            idle = on_bye if mp == cur else set()
             for a, b in pairs:
+                if a in idle or b in idle:
+                    continue
                 p = mm.p_win(a, b, mp)
                 total[a] += p
                 total[b] += 1 - p
-        return {tid: v / max(1, len(mps) * (len(ids) - 1)) for tid, v in total.items()}
+                met[a] += 1
+                met[b] += 1
+        return {tid: v / met[tid] if met[tid] else 0.5 for tid, v in total.items()}
 
     near_mps = [mp for mp in ctx.remaining_mps() if mp >= cur][:NEAR_WEEKS]
     near = expected_allplay(near_mps)
@@ -487,13 +668,16 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     # for the rest. Both are all-play, so a team isn't moved up or down by which opponents it happened to draw.
     # Without weekly scores all there is to go on is the record.
     so_far, weeks_played = season_allplay(ctx)
+    form, form_weeks = season_allplay(ctx, FORM_WEEKS)
+    yard = AllPlay(ctx, results) if not ctx.is_points else None
     season: dict[int, tuple[float | None, str | None, float]] = {}
     for t in ctx.s.teams:
         played = t.wins + t.losses + t.ties
         if t.id in so_far:
             season[t.id] = so_far[t.id], "all_play", SEASON_WEIGHT * min(1.0, weeks_played / max(reg, 1))
         elif played and not so_far:
-            season[t.id] = (t.wins + 0.5 * t.ties) / played, "record", SEASON_WEIGHT * played / max(reg, played)
+            weeks = played / (len(ctx.scoring.categories) if ctx.scoring.each_category else 1)
+            season[t.id] = (t.wins + 0.5 * t.ties) / played, "record", SEASON_WEIGHT * weeks / max(reg, weeks)
         else:
             season[t.id] = None, None, 0.0
 
@@ -501,13 +685,14 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
         pct, _, weight = season[tid]
         return projected[tid] if pct is None else weight * pct + (1 - weight) * projected[tid]
 
-    sim = simulate_season(ctx, mm, ppw=ppw) if with_sim else {}
+    sim = simulate_season(ctx, mm) if with_sim else {}
     out = []
     for t in ctx.s.teams:
         ts = TeamStrength(team_id=t.id, name=t.name, abbrev=t.abbrev, owner=t.owner_name,
                           power_score=power(t.id, near), near_allplay=near[t.id], near_weeks=len(near_mps),
                           ros_score=power(t.id, allplay), projected_allplay=allplay[t.id], season_pct=season[t.id][0],
                           season_basis=season[t.id][1], season_weight=season[t.id][2],
+                          recent_form=form.get(t.id), form_weeks=form_weeks if t.id in form else 0,
                           ppw=ppw[t.id], ppw_vs_avg=ppw[t.id] - league_avg,
                           wins=t.wins, losses=t.losses, ties=t.ties)
         if sim:
@@ -520,7 +705,7 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
             th, _ = mm.dist(opp, cur)
             ts.current = {"matchup_period": cur, "opponent_id": opp, "proj_score": my, "opp_proj_score": th,
                           "win_prob": mm.p_win(t.id, opp, cur)}
-        ts.explanation = explain_team(ctx, t.id, results, ppw, league_avg, mm, future_reg)
+        ts.explanation = explain_team(ctx, t.id, results, yard)
         ts.luck_ppw = ts.explanation.get("luck", {}).get("per_week")
         out.append(ts)
     for i, ts in enumerate(sorted(out, key=lambda x: (-x.ros_score, -x.power_score)), 1):
@@ -528,12 +713,61 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     out.sort(key=lambda x: (-x.power_score, -x.ros_score))
     for i, ts in enumerate(out, 1):
         ts.rank = i
+    by_cover = sorted(out, key=lambda x: -x.explanation["depth"]["cover"])
+    for i, ts in enumerate(by_cover, 1):
+        ts.explanation["depth"]["cover_rank"] = i
+    for ts in out:
+        ts.explanation["strengths"], ts.explanation["weaknesses"] = _strengths(ctx, ts, len(out))
     _add_summaries(ctx, out)
     return out
 
 
-def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowResult], ppw: dict[int, float],
-                 league_avg: float, mm: MatchupModel, future_reg: list[int]) -> dict:
+def _cover(ctx: AnalysisContext, team_id: int, res: WindowResult) -> dict:
+    """How well the bench covers for the team's best player: the share of what he adds that the lineup would keep
+    if he never played, with nobody signed in his place."""
+    top = max(res.points, key=lambda p: res.points[p], default=None)
+    if top is None or res.points[top] <= 0:
+        return {"cover": 0.0, "cover_player": None}
+    r = season_roster(ctx, team_id, ctx.team_roster(team_id))
+    own = [p for p in r.roster if p not in r.spare]
+    all_of, without = (sum(ctx.project_window(ps, team_id=team_id, leaves=r.leaves, joins=r.joins, sits=sits).points.values())
+                       for ps, sits in ((own, ()), ([p for p in own if p != top], (top,))))  # sits: not even in a game he's in now
+    lost = all_of - without
+    return {"cover": min(1.0, max(0.0, 1.0 - lost / res.points[top])), "cover_player": ctx.s.players[top].name}
+
+
+def _strengths(ctx: AnalysisContext, ts: TeamStrength, teams: int) -> tuple[list[dict], list[dict]]:
+    """What sets a team apart from the rest of the league, best and worst, each with the number behind it."""
+    ex, good, bad = ts.explanation, [], []
+
+    def add(better: bool, kind: str, text: str) -> None:
+        (good if better else bad).append({"kind": kind, "text": text})
+
+    for s in ex.get("stat_breakdown", []):
+        if abs(s["diff"]) >= 5:
+            add(s["diff"] > 0, "stat", f"{s['stat']}: {s['diff']:+.0f} pts a week vs the league average")
+    for c in sorted(ex.get("category_win_prob", []), key=lambda c: -abs(c["win_prob"] - 0.5)):
+        if abs(c["win_prob"] - 0.5) >= CATEGORY_EDGE:
+            add(c["win_prob"] > 0.5, "category", f"{c['category']}: wins it {c['win_prob']:.0%} of the time")
+    d = ex["depth"]
+    if teams >= 4 and d["cover_player"] and (d["cover_rank"] <= teams / 4 or d["cover_rank"] > teams - teams / 4):
+        add(d["cover_rank"] <= teams / 4, "depth", f"Bench depth: would keep {d['cover']:.0%} of {d['cover_player']}'s "
+            f"production without him ({_ordinal(d['cover_rank'])} of {teams})")
+    empty = d["empty_slots_per_week"] - d["league_avg_empty"]
+    if abs(empty) >= 2:
+        add(empty < 0, "empty_slots", f"Leaves {d['empty_slots_per_week']:.0f} starting slots empty a week "
+            f"(league average {d['league_avg_empty']:.0f})")
+    hurt = sum(i["fp_lost"] for i in ex["injuries"]) / max(1.0, len(ctx.days) / 7)
+    if hurt >= (20 if ctx.is_points else 0.5):
+        names = ", ".join(i["name"] for i in ex["injuries"][:2])
+        add(False, "injuries", f"Injuries: {names}" + (f", about {hurt:.0f} pts a week" if ctx.is_points else ""))
+    games = ex["schedule"]["player_games_per_week"] - ex["schedule"]["league_avg"]
+    if abs(games) >= 1.5:
+        add(games > 0, "schedule", f"{games:+.1f} player games a week vs the league average")
+    return good[:4], bad[:4]
+
+
+def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowResult], yard: AllPlay | None) -> dict:
     res = results[team_id]
     n_days = max(1, len(ctx.days))
     weeks = n_days / 7
@@ -553,19 +787,18 @@ def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowRe
             ({"stat": k, "pts_per_week": mine[k], "league_avg": avg[k], "diff": mine[k] - avg[k]} for k in mine),
             key=lambda x: -abs(x["diff"]))
     else:
-        cats = ctx.scoring.categories
-        others = [t.id for t in ctx.s.teams if t.id != team_id]
-        mp = future_reg[0] if future_reg else ctx.s.current_matchup_period
-        cat_p = {c: 0.0 for c in cats}
-        for o in others:
-            for c, p in mm.cat_probs(team_id, o, mp).items():
-                cat_p[c] += p / max(1, len(others))
-        ex["category_win_prob"] = [{"category": c, "win_prob": p} for c, p in cat_p.items()]
+        # Over every week left, against every other team.
+        shares = yard.categories(team_id, res)
+        chance = shares.mean(axis=0) if len(shares) else np.full(len(ctx.scoring.categories), 0.5)
+        ex["category_win_prob"] = [{"category": c, "win_prob": float(p)} for c, p, known in zip(
+            ctx.scoring.categories, chance, CategoryScale(ctx.scoring.categories).modelled) if known]
     total = sum(res.points.values()) or 1.0
     top = sorted(res.points.items(), key=lambda x: -x[1])
+    own = set(ctx.team_roster(team_id))
     ex["players"] = [
         {"player_id": pid, "name": ctx.s.players[pid].name, "per_week": v / weeks, "share": v / total,
-         "starts": res.starts.get(pid, 0.0), "games": res.games.get(pid, 0.0)}
+         "starts": res.starts.get(pid, 0.0), "games": res.games.get(pid, 0.0),
+         "pickup": pid not in own}  # a typical waiver pickup in an open, streamed or IR spot (fbb/rosters.py)
         for pid, v in top
     ]
     # Luck (points leagues): how far each player's points this season ran above or below what his chances were
@@ -579,21 +812,27 @@ def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowRe
                 luck.append({"player_id": pid, "name": pr.name, "luck_pg": luck_pg, "per_week": luck_pg * starts / weeks})
         ex["luck"] = {"per_week": sum(x["per_week"] for x in luck) if luck else None,
                       "players": sorted(luck, key=lambda x: -abs(x["per_week"]))}
-    all_empty =[r.empty_slot_games / weeks for r in results.values()]
+    all_empty = [r.empty_slot_games / weeks for r in results.values()]
     all_bench = [r.bench_games / weeks for r in results.values()]
     ex["depth"] = {
         "empty_slots_per_week": res.empty_slot_games / weeks,
         "league_avg_empty": float(np.mean(all_empty)),
         "bench_games_per_week": res.bench_games / weeks,
         "league_avg_bench": float(np.mean(all_bench)),
+        **_cover(ctx, team_id, res),
     }
+    # How much a week swings, and how much rides on the three best players.
+    spread = [math.sqrt(v) / m for m, v in res.by_mp.values() if m > 0]
+    ex["risk"] = {"week_swing": float(np.mean(spread)) if spread and ctx.is_points else None,
+                  "top3_share": sum(v for _, v in top[:3]) / total}
     roster = ctx.team_roster(team_id)
     inj = []
-    for pid in roster:
+    for pid in roster if ctx.days else ():  # with no games left, nobody misses any
         pr = ctx.proj[pid]
-        if pr.games_out > 0:
+        if pr.games_lost >= 0.5:
             inj.append({"player_id": pid, "name": pr.name, "status": ctx.s.players[pid].injury_status,
-                        "games_out": pr.games_out, "fp_lost": pr.games_out * pr.fp_pg * pr.availability})
+                        "games_lost": pr.games_lost,
+                        "fp_lost": pr.games_lost * ctx.value_pg[pid] * pr.availability})
     ex["injuries"] = sorted(inj, key=lambda x: -x["fp_lost"])
     games_week = sum(res.games.values()) / weeks
     league_games = float(np.mean([sum(r.games.values()) / weeks for r in results.values()]))
@@ -632,7 +871,8 @@ def _add_summaries(ctx: AnalysisContext, teams: list[TeamStrength]) -> None:
             bits.append(f"leaves {d['empty_slots_per_week']:.0f} starting slots empty per week")
         if ex.get("injuries"):
             worst = ex["injuries"][0]
-            bits.append(f"injury drag from {worst['name']} (~{worst['games_out']:.0f} games)")
+            lost = round(worst["games_lost"])
+            bits.append(f"injury drag from {worst['name']} (about {lost} game{'' if lost == 1 else 's'})")
         sched = ex.get("schedule", {})
         if sched and abs(sched["player_games_per_week"] - sched["league_avg"]) >= 1.5:
             more = sched["player_games_per_week"] > sched["league_avg"]

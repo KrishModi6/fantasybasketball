@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import TradesPage, { TradeResult } from "../pages/TradesPage";
@@ -106,5 +106,59 @@ describe("TradeResult", () => {
     expect(screen.getByText(/fall outside the finder's value limits/)).toBeInTheDocument();
     expect(screen.getByText(/The best players are more than 10% apart/)).toBeInTheDocument();
     expect(screen.queryByText(/sees it as a gain/)).not.toBeInTheDocument();
+  });
+
+  it("names the team the lineup fit favors in a plain sentence", () => {
+    render(<TradeResult ev={trade({ label: "favors Team 1", partner_accept_likelihood: 0.2, reason: "" }, "advantageous")} />);
+    expect(screen.getByText(/Lineup fit/)).toHaveTextContent("Lineup fit favors Team 1.");
+  });
+
+  const graded = (over: Partial<TradeSide>): TradeSide => ({
+    ...side(1, "advantageous"), delta_per_week: 12.4, unit: "points", grade: "moderate win", p_gain: 0.78,
+    range_low_per_week: -8.1, range_high_per_week: 32.9, delta_near_per_week: -4, before_win: 0.52, after_win: 0.55,
+    reason: "+12.4 pts/week for the rest of the season, and 78% likely to help once injuries and form play out.",
+    advantages: ["Gains points from BLK (+9 a week)"], disadvantages: ["Loses points from AST (-5 a week)"],
+    risks: ["A Guy is expected to miss about 3 more games"], stats: [], categories: [], ...over,
+  });
+
+  it("leads with the grade, why, the range and the chance it helps", () => {
+    const ev = trade({ label: "favors Team 1", partner_accept_likelihood: 0.4, reason: "" }, "neutral");
+    ev.sides = [graded({}), graded({ team_id: 2, team_name: "Team 2", grade: "strong loss", verdict: "disadvantageous", p_gain: 0.1 })];
+    render(<TradeResult ev={ev} />);
+    expect(screen.getByText("moderate win").closest(".tag")).toHaveClass("up");
+    expect(screen.getByText("strong loss").closest(".tag")).toHaveClass("down");
+    expect(screen.queryByText("advantageous")).toBeNull();
+    expect(screen.getAllByText(/78% likely to help/)).toHaveLength(2);
+    expect(screen.getAllByText("−8.1 to +32.9")).toHaveLength(2);
+    expect(screen.getByText("78%")).toBeInTheDocument();
+    expect(screen.getAllByText("52% → 55%")).toHaveLength(2);
+    expect(screen.getAllByRole("heading", { name: "Risks" })).toHaveLength(2);
+    expect(screen.getAllByText("Gains points from BLK (+9 a week)")).toHaveLength(2);
+    expect(screen.queryByText(/deadline/)).toBeNull();
+  });
+
+  it("falls back to the verdict on a trade an older version saved", () => {
+    render(<TradeResult ev={trade({ label: "win-win", partner_accept_likelihood: 0.5, reason: "" }, "advantageous")} />);
+    expect(screen.getAllByText("advantageous")[0]!.closest(".tag")).toHaveClass("up");
+    expect(screen.queryByText("Chance it helps")).toBeNull();
+    expect(screen.queryByText("80% range")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Risks" })).toBeNull();
+  });
+
+  it("shows each category's win chance in a category league, in categories a week", () => {
+    const ev = trade({ label: "balanced", partner_accept_likelihood: 0.5, reason: "" }, "neutral");
+    const cats: TradeSide["categories"] = [
+      { category: "BLK", before: 0.44, after: 0.57, delta: 0.13, change: "gained", before_total: 20, after_total: 24 },
+    ];
+    ev.sides = [graded({ unit: "categories", delta_per_week: 0.21, categories: cats }), side(2, "neutral")];
+    render(<TradeResult ev={ev} />);
+    expect(screen.getByText("+0.21")).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "Team 1 by category" })).getByText("BLK").closest("tr")).toHaveTextContent("BLK44%57%+13%");
+    expect(screen.queryByRole("table", { name: "Team 2 by category" })).toBeNull();
+  });
+
+  it("says when the trade deadline has passed", () => {
+    render(<TradeResult ev={{ ...trade({ label: "balanced", partner_accept_likelihood: 0.5, reason: "" }, "neutral"), closed: true }} />);
+    expect(screen.getByText(/trade deadline has passed/)).toHaveTextContent("what-if");
   });
 });

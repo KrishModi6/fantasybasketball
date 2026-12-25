@@ -56,7 +56,7 @@ describe("the Breakouts page", () => {
     expect(within(first).getByText("on pace")).toBeInTheDocument();
     expect(within(first).getByText("26.8")).toBeInTheDocument(); // the line he has to reach
     expect(within(first).getByText("31.4")).toHaveClass("strong"); // and is past
-    expect(within(first).getByText(/↑ espn's projection/)).toBeInTheDocument();
+    expect(within(first).getByText(/↑ ESPN's projection/)).toBeInTheDocument();
     expect(within(first).getByText(/↓ usage/)).toBeInTheDocument();
     expect(within(first).getByText("FA")).toBeInTheDocument();
     const second = screen.getByText("Old Center").closest("tr")!;

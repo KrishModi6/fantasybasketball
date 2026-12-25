@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OddsByDay, WeekResults, weekLabel } from "../pages/MatchupsPage";
-import type { OddsHistory, OddsPoint, WeekResult } from "../lib/types";
+import { OddsByDay, SimView, WeekResults, weekLabel } from "../pages/MatchupsPage";
+import type { OddsHistory, OddsPoint, SimPlayer, SimResult, SimTeam, WeekResult } from "../lib/types";
 
 vi.mock("../components/Layout", () => ({ useLeagueCtx: () => ({}) }));
 afterEach(cleanup);
@@ -39,6 +39,87 @@ describe("past weeks on the Matchups page", () => {
     rerender(<WeekResults title="Week 4 results" points={false} myTeamId={1} rows={[row({ home_score: 4, away_score: 4, winner: "TIE" })]} />);
     expect(screen.getByText("You tied Team Tacos, 4 to 4.")).toBeInTheDocument();
     expect(screen.getByText("Tie")).toBeInTheDocument();
+  });
+});
+
+const simPlayer = (player_id: string, name: string, over: Partial<SimPlayer> = {}): SimPlayer => ({
+  player_id, name, pro_team: "BOS", positions: ["SF"], injury_status: "ACTIVE", excluded: false,
+  games: 3, starts: 3, mean: 90, p10: 60, p90: 120, swing: 0, ...over,
+});
+const simTeam = (team_id: number, name: string, over: Partial<SimTeam> = {}): SimTeam => ({
+  team_id, name, abbrev: name.slice(0, 3).toUpperCase(), owner: null, win_prob: 0.5, accrued: null, mean: 1400, sd: 90,
+  p10: 1280, p25: 1340, median: 1400, p75: 1460, p90: 1520, hist: [1, 2, 1], games: 30, starts: 28, players: [], by_day: [], ...over,
+});
+const sim = (over: Partial<SimResult> = {}): SimResult => ({
+  matchup_period: 10, is_current: true, is_playoff: false, days_simulated: 5, start: "2026-12-23", end: "2026-12-27", sims: 10000,
+  scoring: "points", tie_prob: 0, excluded: [], bins: [1200, 1300, 1400, 1500], margin: { mean: 0, p10: -90, p90: 90, bins: [-100, 0, 100], hist: [1, 1] },
+  teams: [
+    simTeam(1, "Hoop Dreams", {
+      players: [simPlayer("p1", "Big Star"), simPlayer("fa", "Wire Guy", { pickup: true })],
+      opportunities: [{
+        add: "s1", add_name: "Streamer", drop: null, drop_name: null, to_ir: null, to_ir_name: null, on_waivers: false,
+        games_this_week: 2, delta_this_week: 40, win_prob_gain: 0.051, ros_cost: 0,
+      }],
+    }),
+    simTeam(2, "Team Tacos"),
+  ],
+  key_players: [{ team_id: 1, player_id: "p1", name: "Big Star", swing: 0.22, mean: 90 }],
+  precision: { standard_error: 0.005, half_gap: 0.001, converged: true },
+  ...over,
+});
+
+describe("the matchup simulation", () => {
+  const view = (r: SimResult, exclude: string[] = []) =>
+    render(<SimView r={r} exclude={exclude} onToggle={() => {}} busy={false} />);
+
+  it("says the pickups are for the lineup with the players you've unchecked sitting out", () => {
+    const note = "With the players you've unchecked below sitting out.";
+    view(sim());
+    expect(screen.queryByText(note)).toBeNull();
+    cleanup();
+    view(sim({ excluded: ["p1"] }), ["p1"]);
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
+
+  it("shows the players who swing it and the best pickups, dropping nobody for an open spot", () => {
+    const { container } = view(sim());
+    const key = screen.getByRole("heading", { name: "Key players" }).closest("section")!;
+    expect(within(key).getByText("Big Star").closest("tr")).toHaveTextContent("Big StarHoop Dreams90+22%");
+    const best = screen.getByRole("heading", { name: "Best pickups for Hoop Dreams" }).closest("section")!;
+    expect(within(best).getByText("Streamer").closest("tr")).toHaveTextContent("StreamerNobody: open spot2.0+5.1%");
+    expect(screen.queryByRole("heading", { name: "Best pickups for Team Tacos" })).toBeNull();
+    expect(screen.getByText("Wire Guy").closest("tr")).toHaveTextContent("typical pickup");
+    expect(screen.getByText(/can be off by about 1\.0% either way/)).not.toHaveTextContent("rough");
+    expect(container).not.toHaveTextContent("null");
+    expect(within(best).queryByText(/In a later week/)).toBeNull();
+  });
+
+  it("says what a later week's pickups are compared with", () => {
+    view(sim({ is_current: false }));
+    const best = screen.getByRole("heading", { name: "Best pickups for Hoop Dreams" }).closest("section")!;
+    expect(within(best).getByText(/already counts as a typical pickup/)).toBeInTheDocument();
+  });
+
+  it("says which categories decide the week, and which aren't projected", () => {
+    const cat = { a_mean: 30, b_mean: 28, a_win: 0.55, b_win: 0.41, tie: 0.04, modelled: true, a_p10: 22, a_p90: 38, b_p10: 20, b_p90: 36, decides: 0.31 };
+    view(sim({
+      scoring: "categories",
+      categories: {
+        rows: [{ category: "BLK", ...cat }, { category: "EJ", ...cat, modelled: false }],
+        most_competitive: ["AST"], deciding: ["BLK"], a_cats_won_dist: [], a_cats_mean: 4.6, b_cats_mean: 4.4,
+      },
+    }));
+    expect(screen.getByText(/most likely to decide the week/)).toHaveTextContent("Close categories most likely to decide the week: BLK. Closest to even: AST.");
+    const row = screen.getAllByText("BLK").map((el) => el.closest("tr")).find(Boolean)!;
+    expect(row).toHaveTextContent("30.022.0–38.0");
+    expect(row).toHaveTextContent("31%");
+    expect(screen.getByText("EJ").closest("tr")).toHaveTextContent("Not projected, so it counts as a coin flip.");
+  });
+
+  it("still renders a result saved before any of that existed", () => {
+    view(sim({ key_players: undefined, precision: undefined, teams: [simTeam(1, "Hoop Dreams"), simTeam(2, "Team Tacos")] }));
+    expect(screen.queryByRole("heading", { name: "Key players" })).toBeNull();
+    expect(screen.queryByText(/can be off by/)).toBeNull();
   });
 });
 

@@ -63,6 +63,7 @@ export interface League {
     acquisition_limit_per_matchup: number | null;
     trade_deadline: string | null;
     lineup_lock: string;
+    unsupported?: string[]; // what the numbers don't cover in the league's scoring, in whole sentences
     current_matchup_period: number;
     current_period: number;
     today: string | null;
@@ -107,7 +108,8 @@ export interface PlayerRow {
   games_played: number;
   mpg: number;
   availability: number;
-  games_out: number;
+  games_out: number; // his team's games until he's more likely back from an injury than not
+  games_lost: number; // how many the absence should cost him in all, which his value counts
   ros_games: number;
   ros_value: number;
   vorp: number;
@@ -120,6 +122,8 @@ export interface PlayerRow {
   flags: string[];
   // Teammates out (or back) moving his next 7 days by 3% or more: the % change and who causes it.
   teammates: TeammateEffect | null;
+  week_fp_pg?: number | null; // projected per game over his next 7 days, with who's in and out; null with no game
+  week_fp?: number; // ...and in total, over the games he's expected to play
   gscores?: Record<string, number>;
   // team roster extras
   slot?: string;
@@ -201,13 +205,19 @@ export interface TeamStrength {
   title_odds: number;
   avg_seed: number;
   current: { matchup_period: number; opponent_id: number; proj_score: number; opp_proj_score: number; win_prob: number } | null;
+  previous?: { rank: number; ros_rank: number; power_score: number; days_ago: number } | null; // the ranking about a week ago
+  recent_form?: number | null; // all-play win rate over the last form_weeks weeks played; not part of the ranking
+  form_weeks?: number;
   explanation: {
     summary: string;
+    strengths?: { kind: string; text: string }[];
+    weaknesses?: { kind: string; text: string }[];
     stat_breakdown?: { stat: string; pts_per_week: number; league_avg: number; diff: number }[];
     category_win_prob?: { category: string; win_prob: number }[];
-    players: { player_id: string; name: string; per_week: number; share: number; starts: number; games: number }[];
+    // pickup: a typical waiver pickup counted in an open, streamed or IR spot, not one of the team's players
+    players: { player_id: string; name: string; per_week: number; share: number; starts: number; games: number; pickup?: boolean }[];
     depth: { empty_slots_per_week: number; league_avg_empty: number; bench_games_per_week: number; league_avg_bench: number };
-    injuries: { player_id: string; name: string; status: string; games_out: number; fp_lost: number }[];
+    injuries: { player_id: string; name: string; status: string; games_lost: number; fp_lost: number }[];
     schedule: { player_games_per_week: number; league_avg: number };
     luck?: { per_week: number | null; players: { player_id: string; name: string; luck_pg: number; per_week: number }[] };
   };
@@ -250,10 +260,48 @@ export interface TeamDetail {
   weeks_remaining: number;
 }
 
+/** Who a pickup replaces. drop is null when the roster has an open spot; to_ir is who goes to IR first to open one.
+ * also says who else it costs: the player a full team then has to drop when someone comes off IR. */
+export interface PickupMove {
+  add: string;
+  add_name: string;
+  drop: string | null;
+  drop_name: string | null;
+  to_ir?: string | null;
+  to_ir_name?: string | null;
+  also?: string | null;
+  on_waivers: boolean;
+}
+
+export interface StreamMove extends PickupMove {
+  games_this_week: number;
+  delta_this_week: number;
+  win_prob_gain?: number | null; // what it adds to the chance to win this week's matchup
+  ros_cost: number; // 0 when the player dropped is one the rest of the season doesn't need
+}
+
+/** One roster spot streamed through the week: who to add on which day. */
+export interface StreamPlan {
+  steps: (PickupMove & { period: number; date: string | null; games: number })[];
+  adds: number;
+  delta_this_week: number;
+  win_prob_gain: number | null;
+  ros_cost: number;
+}
+
 export interface TeamReport {
   weaknesses: { kind: string; severity: number; title: string; detail: string; player_id?: string }[];
-  moves: { add: string; add_name: string; drop: string; drop_name: string; delta_ros: number; delta_per_week: number; delta_this_week: number; reasons: string[]; on_waivers: boolean }[];
-  streaming: { days_left: number; acquisition_limit?: number | null; moves: { add: string; add_name: string; drop: string; drop_name: string; games_this_week: number; delta_this_week: number; ros_cost: number; on_waivers: boolean }[] };
+  // In a category league delta_ros and delta_per_week are categories won, delta_this_week fantasy points.
+  moves: (PickupMove & { delta_ros: number; delta_per_week: number; delta_this_week: number; reasons: string[] })[];
+  streaming: {
+    days_left: number;
+    acquisition_limit?: number | null;
+    adds_used?: number | null;
+    adds_left?: number | null;
+    win_prob?: number | null; // chance to win this week's matchup with the roster as it is
+    moves: StreamMove[];
+    plan?: StreamPlan | null;
+  };
 }
 
 export interface LineupDay {
@@ -263,6 +311,23 @@ export interface LineupDay {
   starters: { player_id: string; name: string; slot: string; projected: number; confidence: number; alternative: string | null }[];
   bench: { player_id: string; name: string; projected: number }[];
   no_game: { player_id: string; name: string }[];
+  out?: { player_id: string; name: string }[]; // his team plays without him
+  played?: { player_id: string; name: string }[]; // his game today is already over
+}
+
+export type TradeGrade =
+  | "strong win" | "moderate win" | "slight advantage" | "fair"
+  | "slight disadvantage" | "moderate loss" | "strong loss";
+
+/** A category in a trade: the share of the league the team beats in it in an average week, before and after. */
+export interface CategoryChange {
+  category: string;
+  before: number;
+  after: number;
+  delta: number;
+  change: "gained" | "lost" | "improved" | "weakened" | "steady";
+  before_total: number;
+  after_total: number;
 }
 
 export interface TradeSide {
@@ -292,6 +357,21 @@ export interface TradeSide {
   /** The same trade on the season averages each manager sees on ESPN; null in a category league. */
   seen_delta_pct?: number | null;
   seen_delta_per_week?: number | null;
+  // From 7.4 on. A trade saved by an older version has none of these, only the verdict.
+  unit?: "points" | "categories"; // what the per-week and rest-of-season numbers are in
+  grade?: TradeGrade;
+  reason?: string;
+  p_gain?: number; // the chance the trade helps this team
+  range_low_per_week?: number; // the change per week, 8 times in 10
+  range_high_per_week?: number;
+  delta_near_per_week?: number; // over this week and the next two
+  before_win?: number | null; // chance to win an average week
+  after_win?: number | null;
+  advantages?: string[];
+  disadvantages?: string[];
+  risks?: string[];
+  stats?: { stat: string; delta_per_week: number }[];
+  categories?: CategoryChange[];
 }
 
 export interface TradeMove {
@@ -312,6 +392,10 @@ export interface RulingSide {
   before_title_odds: number | null;
   after_title_odds: number | null;
   verdict: TradeSide["verdict"] | null;
+  // missing on trades scored before 7.4
+  grade?: TradeGrade | null;
+  p_gain?: number | null;
+  unit?: "points" | "categories" | null;
 }
 
 export interface RulingNumbers {
@@ -386,6 +470,7 @@ export interface TradeEval {
     vorp: number;
     injury_status: string;
     games_out: number;
+    games_lost: number;
     season_fp_pg: number | null;
     recent_fp_pg: number | null;
   }[];
@@ -394,6 +479,7 @@ export interface TradeEval {
   /** reason: why a balanced trade is balanced, in plain words; empty for any other trade. */
   fairness: { label: string; partner_accept_likelihood: number; reason: string };
   package_check?: { comparable: boolean | null; concerns: string[] };
+  closed?: boolean; // the league's trade deadline has passed: a what-if only
 }
 
 export interface TradeDraftInput {
@@ -573,6 +659,8 @@ export interface WeekMatchup {
   away_proj: number;
   home_sd: number;
   away_sd: number;
+  home_cats: number | null; // categories each should win; null in a points league
+  away_cats: number | null;
   home_score: number;
   away_score: number;
   home_win_prob: number;
@@ -591,6 +679,7 @@ export interface SimPlayer {
   p10: number;
   p90: number;
   swing: number;
+  pickup?: boolean; // a typical waiver pickup counted in an open, streamed or IR spot
 }
 
 export interface SimTeam {
@@ -612,6 +701,22 @@ export interface SimTeam {
   starts: number;
   players: SimPlayer[];
   by_day: { period: number; date: string | null; mean: number; games: number; starts: number }[];
+  opportunities?: StreamMove[]; // the pickups that raise its chance to win the most
+}
+
+export interface SimCategory {
+  category: string;
+  a_mean: number;
+  b_mean: number;
+  a_win: number;
+  b_win: number;
+  tie: number;
+  modelled?: boolean; // false: Courtside doesn't project it, so it counts as a coin flip
+  a_p10?: number;
+  a_p90?: number;
+  b_p10?: number;
+  b_p90?: number;
+  decides?: number; // share of the simulated weeks where a different result in it would change who wins
 }
 
 export interface SimResult {
@@ -628,8 +733,12 @@ export interface SimResult {
   bins: number[];
   teams: [SimTeam, SimTeam];
   margin: { mean: number; p10: number; p90: number; bins: number[]; hist: number[] };
+  precision?: { standard_error: number; half_gap: number; converged: boolean }; // how far the win odds could be off from chance alone
+  key_players?: { team_id: number; player_id: string; name: string; swing: number; mean: number }[];
   categories?: {
-    rows: { category: string; a_mean: number; b_mean: number; a_win: number; b_win: number; tie: number }[];
+    rows: SimCategory[];
+    most_competitive?: string[]; // closest to a coin flip
+    deciding?: string[]; // the ones the week turns on most
     a_cats_won_dist: number[];
     a_cats_mean: number;
     b_cats_mean: number;

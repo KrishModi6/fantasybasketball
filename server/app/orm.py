@@ -143,6 +143,22 @@ class MatchupOdds(Base):
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class PowerRank(Base):
+    """Where each team stood in the power rankings on a scoring day (services/ranks.py), to show who moved."""
+    __tablename__ = "power_ranks"
+    __table_args__ = (UniqueConstraint("league_id", "season", "period", "team_id", "method"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    league_id: Mapped[str] = mapped_column(ForeignKey("leagues.id", ondelete="CASCADE"))
+    season: Mapped[int] = mapped_column(Integer)
+    period: Mapped[int] = mapped_column(Integer)
+    team_id: Mapped[int] = mapped_column(Integer)
+    method: Mapped[int] = mapped_column(Integer)  # fbb.strength.RANKING_METHOD it was ranked with
+    rank: Mapped[int] = mapped_column(Integer)
+    ros_rank: Mapped[int] = mapped_column(Integer)
+    power_score: Mapped[float] = mapped_column(Float)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class PlayerOverrideRow(Base):
     __tablename__ = "player_overrides"
     __table_args__ = (UniqueConstraint("league_id", "player_id"),)

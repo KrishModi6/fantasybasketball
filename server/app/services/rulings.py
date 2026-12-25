@@ -28,7 +28,7 @@ BOARD_LIMIT = 50
 REAL_TRADE_LIMIT = 20  # newest real trades listed; each one that isn't on the board gets scored
 ACTIVITY_SCAN = 500  # how far back to look for them among the league's other roster moves
 SIDE_NUMBERS = ("team_id", "team_name", "delta_per_week", "delta_pct", "before_playoff_odds", "after_playoff_odds",
-                "before_title_odds", "after_title_odds", "verdict")
+                "before_title_odds", "after_title_odds", "verdict", "grade", "p_gain", "unit")
 WORDS = {"fair": "fair", "unfair": "not fair"}
 
 
