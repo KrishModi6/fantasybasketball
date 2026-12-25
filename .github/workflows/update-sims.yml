@@ -1,0 +1,58 @@
+name: Update the sims on AWS
+
+# The daily check of Courtside's odds runs on two AWS Lambda functions, each with its own copy of the engine. This
+# gives them every release's code. Until 7.4.2 it was done by hand, and they fell a month behind the app.
+#
+# It's separate from the release: if it fails, the release and its update test go on, the functions keep the code they
+# had, and GitHub emails whoever pushed the tag. Try again from the Actions tab: "Re-run jobs", or "Run workflow" on main.
+#
+# There is no AWS key here. GitHub vouches for this repository, and AWS hands out a pass for two hours that can only
+# replace the code of these two functions and run them (docs/AWS.md, section 4, "After a release").
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # to ask AWS for the pass
+
+concurrency:
+  group: update-sims # one at a time, and never stopped halfway
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v4
+      # Re-running an old release's workflow must not put its old code back.
+      - name: Check that this is the newest release
+        id: newest
+        if: github.ref_type == 'tag'
+        run: |
+          newest=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*/##' | sort -V | tail -1)
+          if [ "$GITHUB_REF_NAME" != "$newest" ]; then
+            echo "::notice::$newest is newer than $GITHUB_REF_NAME, so the functions stay as they are."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.newest.outputs.skip != 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements*.txt
+      - name: Install dependencies
+        if: steps.newest.outputs.skip != 'true'
+        run: pip install -r server/requirements.txt "$(grep '^boto3' server/requirements-dev.txt)"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        if: steps.newest.outputs.skip != 'true'
+        with:
+          role-to-assume: ${{ secrets.AWS_SIMS_ROLE }}
+          role-duration-seconds: 7200
+          aws-region: us-east-2
+          mask-aws-account-id: true
+      - name: Update both functions and test them
+        if: steps.newest.outputs.skip != 'true'
+        working-directory: server
+        run: python -u -m scripts.deploy_lambdas
