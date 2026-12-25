@@ -11,11 +11,14 @@ game logs that prepare() reads (the absence table, last season's closing games) 
 live in s3://<bucket>/sims/cache/ rather than being fetched from ESPN on every run. This season's logs
 are saved there after each run, so next season finds them.
 
-Event: {} for this season, or {"season": 2027, "leagues": 200} to add that many leagues instead of what the budget allows
+Event: {} for this season, or {"season": 2027, "leagues": 200} to add that many leagues instead of what the budget allows,
+or {"action": "selftest"} to do step 1 only and save nothing (scripts/deploy_lambdas.py, after a redeploy)
 """
 
 from __future__ import annotations
 
+import gzip
+import json
 import os
 import sys
 import time
@@ -56,6 +59,13 @@ def handler(event, context):
                 s3.download_file(BUCKET, CACHE + name, str(CACHE_DIR / name))
             except s3.exceptions.ClientError:  # not saved yet: prepare() fetches it from ESPN
                 uncached.append(name)
+    if event.get("action") == "selftest":
+        path = B.prepare(season, live=True)
+        weeks = 0
+        if path is not None:
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                weeks = int(json.load(f)["weeks"])
+        return {"ok": True, "season": season, "weeks": weeks}
     deadline = time.time() + context.get_remaining_time_in_millis() / 1000 - MARGIN
     out = D.check(boto3.Session(), BUCKET, season, event.get("leagues") and int(event["leagues"]), deadline)
     for name in (*uncached, current):
