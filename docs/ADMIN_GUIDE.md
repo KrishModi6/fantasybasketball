@@ -51,7 +51,7 @@ Put it behind HTTPS (Caddy, nginx, or your host's TLS). WebSockets must be proxi
 **Desktop builds.**
 - Windows: `npm run dist:win` (in `desktop/`).
   - On a machine without Developer Mode, electron-builder may fail to unpack its signing tools (a symlink privilege error). Enable Developer Mode, or pre-extract `winCodeSign` into `%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\winCodeSign-2.6.0`.
-  - Code signing needs a certificate (`CSC_LINK`, `CSC_KEY_PASSWORD`).
+  - Code signing: see [Signing the Windows app](DEVELOPMENT.md#signing-the-windows-app).
 - macOS: `npm run dist:mac` on a Mac. Notarisation needs an Apple Developer ID (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`).
 - Point users' desktop apps at your server: the sign-in screen has a server address field, or set `COURTSIDE_SERVER` at build time.
 

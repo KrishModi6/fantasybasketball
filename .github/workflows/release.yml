@@ -13,11 +13,18 @@ name: Build desktop app
 #
 # The AI assistant is enabled when the COURTSIDE_AI_URL and COURTSIDE_AI_TOKEN repository secrets
 # are set (the Cloudflare Worker in cloudflare/ai-proxy and its CLIENT_TOKEN). See docs/AI.md.
+#
+# The Windows app is signed when the six signing secrets are set. See "Signing the Windows app" in
+# docs/DEVELOPMENT.md.
 on:
   workflow_dispatch:
     inputs:
       publish:
         description: "Publish the installers as release v<version> (the version in desktop/package.json)"
+        type: boolean
+        default: false
+      rehearse_signing:
+        description: "Practise signing the Windows app with a throwaway certificate (never published)"
         type: boolean
         default: false
   push:
@@ -63,6 +70,11 @@ jobs:
       - name: Install dependencies
         shell: bash
         run: |
+          # The engine's .exe starts with a small program from PyInstaller. The ready-made copy is in plenty of
+          # malware too, so some virus scanners distrust any app that has it: on Windows, compile our own.
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export PYINSTALLER_COMPILE_BOOTLOADER=1 PIP_NO_BINARY=pyinstaller
+          fi
           pip install -r server/requirements.txt pyinstaller==6.22.3
           npm ci --prefix web
           npm ci --prefix desktop
@@ -78,12 +90,52 @@ jobs:
           else
             echo "::warning::COURTSIDE_AI_URL and COURTSIDE_AI_TOKEN are not set, so this build ships without the AI assistant."
           fi
+      # Gives desktop/scripts/sign-win.js something to sign with: Microsoft's signing service, or in a rehearsal
+      # a throwaway certificate that only this machine trusts.
+      - name: Set up code signing
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          REHEARSE: ${{ inputs.rehearse_signing }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          SIGNING_ENDPOINT: ${{ secrets.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ secrets.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ secrets.SIGNING_PROFILE }}
+        run: |
+          $secrets = "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "SIGNING_ENDPOINT", "SIGNING_ACCOUNT", "SIGNING_PROFILE"
+          $missing = @($secrets | Where-Object { -not (Get-Item "env:$_" -ErrorAction Ignore).Value })
+          if ($env:REHEARSE -eq "true") {
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Courtside signing rehearsal" -CertStoreLocation Cert:\CurrentUser\My
+            Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\rehearsal.cer" | Out-Null
+            Import-Certificate -FilePath "$env:RUNNER_TEMP\rehearsal.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+            $with = "/sha1", $cert.Thumbprint
+          } elseif ($missing.Count -eq $secrets.Count) {
+            "::notice::This build isn't signed, so Windows warns people who install it. See 'Signing the Windows app' in docs/DEVELOPMENT.md."
+            exit 0
+          } elseif ($missing) {
+            throw "Signing also needs these repository secrets: $($missing -join ', ')"
+          } else {
+            nuget install Microsoft.ArtifactSigning.Client -Version 1.0.151 -ExcludeVersion -OutputDirectory $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { throw "Couldn't download Microsoft's signing client" }
+            @{ Endpoint = $env:SIGNING_ENDPOINT; CodeSigningAccountName = $env:SIGNING_ACCOUNT; CertificateProfileName = $env:SIGNING_PROFILE } |
+              ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\signing.json"
+            $with = "/dlib", "$env:RUNNER_TEMP\Microsoft.ArtifactSigning.Client\bin\x64\Azure.CodeSigning.Dlib.dll", "/dmdf", "$env:RUNNER_TEMP\signing.json"
+          }
+          $signtool = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          "SIGNTOOL=$signtool" >> $env:GITHUB_ENV
+          "SIGN_WITH=$(ConvertTo-Json -Compress $with)" >> $env:GITHUB_ENV
       # build-engine runs the engine's self-test on the PyInstaller output before packaging.
       - name: Build the Windows installer
         if: runner.os == 'Windows'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npm --prefix desktop run dist:win
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: npm --prefix desktop run ${{ env.SIGN_WITH && 'dist:win:signed' || 'dist:win' }}
       # LightGBM's macOS wheel links against OpenMP (libomp) without shipping it. PyInstaller copies
       # Homebrew's into the engine; the next step checks the app runs once Homebrew's copy is gone.
       - name: Build the macOS app
@@ -129,6 +181,35 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "The installer failed with exit code $($p.ExitCode)" }
           $p = Start-Process -FilePath "$dir\resources\engine\courtside-engine.exe" -ArgumentList "--self-test" -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { throw "The installed engine failed its self-test with exit code $($p.ExitCode)" }
+      # Without its timestamp a signature stops counting when the certificate runs out, for Microsoft's in three days.
+      - name: Check the Windows app's signatures
+        if: runner.os == 'Windows' && env.SIGN_WITH
+        shell: pwsh
+        run: |
+          $programs = @(Get-Item desktop\release\Courtside-Setup-*.exe) + @(Get-ChildItem "$env:RUNNER_TEMP\Courtside" -Recurse -Include *.exe, *.dll, *.pyd)
+          $signatures = $programs | ForEach-Object { Get-AuthenticodeSignature $_.FullName }
+          $bad = @($signatures | Where-Object { $_.Status -ne "Valid" -or -not $_.TimeStamperCertificate })
+          $signatures | Group-Object { $_.SignerCertificate.Subject } | Format-Table Count, Name -Wrap
+          if ($bad) { throw "Not signed properly:`n$($bad | ForEach-Object { "$($_.Status) $($_.Path)" } | Out-String)" }
+      # A virus warning should turn up here, not on someone's computer. GitHub's machines have Defender's cloud
+      # lookups and unwanted-app check switched off, so switch them on first, as they are on a normal PC. EICAR's
+      # harmless test file, which every scanner is meant to flag, shows that the scan works.
+      - name: Scan the app with Microsoft Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-MpPreference -MAPSReporting Advanced -PUAProtection Enabled
+          Update-MpSignature -ErrorAction Continue
+          function Test-Flagged($path) {
+            & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $path -DisableRemediation | Out-Host
+            $LASTEXITCODE -ne 0
+          }
+          $eicar = "$env:RUNNER_TEMP\eicar.txt"
+          Set-Content $eicar -NoNewline ('X5O!P%@AP[4\PZX54(P^)7CC)7}$' + 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+          if (-not (Test-Flagged $eicar)) { throw "Defender passed the test file, so its scans can't be trusted here." }
+          foreach ($path in (Get-Item desktop\release\Courtside-Setup-*.exe).FullName, "$env:RUNNER_TEMP\Courtside") {
+            if (Test-Flagged $path) { throw "Defender flagged $path, or couldn't scan it (see above)." }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Courtside-${{ runner.os }}
@@ -149,7 +230,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref_type == 'tag' || inputs.publish
+    if: (github.ref_type == 'tag' || inputs.publish) && !inputs.rehearse_signing
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -16,7 +16,7 @@ No account, no ESPN login and no fantasy team needed.
 2. Open it, choose **Demo league**, and press **Create demo league**.
 3. Open **Trades**, choose two teams, tick a player on each and press **Evaluate trade**.
 
-The app isn't signed with a paid certificate, so Windows and macOS both ask you to approve it once. The [release page](https://github.com/KrishModi6/fantasybasketball/releases/latest) shows how. After that it updates itself.
+The app isn't signed with a paid certificate, so Windows and macOS both ask you to approve it once. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. On a Mac, follow the steps on the [release page](https://github.com/KrishModi6/fantasybasketball/releases/latest). After that it updates itself.
 
 ### Or run it from the source code
 
