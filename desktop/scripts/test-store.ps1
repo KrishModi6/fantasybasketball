@@ -1,7 +1,7 @@
 # Installs the Microsoft Store package on a build machine beside a copy from the installer, the way someone who
 # switches to the Store has it, and checks that:
 #   - it won't copy leagues while the other copy is open, and copies them once it's closed
-#   - the engine runs from the read-only app folder, and everything it writes stays in the Store app's own folder
+#   - the engine runs from the read-only app folder, and its data stays in the Store app's own folder
 #   - it leaves updates to the Store
 #   - uninstalling removes its data, and never touches the other copy's
 #
@@ -56,6 +56,10 @@ function Close-Courtside($folder) {
     $running.Count -eq 0
   } 60 | Out-Null
 }
+# Every file in a folder with its hash, to tell whether anything changed.
+function Get-Contents($folder) {
+  (Get-ChildItem $folder -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }) -join "`n"
+}
 function Invoke-Sql($db, $sql) {
   $out = python -c "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(c.execute(sys.argv[2]).fetchall()); c.commit(); c.close()" $db $sql
   if ($LASTEXITCODE -ne 0) { throw "SQL failed on ${db}: $sql" }
@@ -106,7 +110,8 @@ Start-Sleep 1
 $says = Get-WindowText $asks
 "   it says: $says"
 Assert ($says -match "Close the other Courtside first") "it asks for the other copy to be closed"
-Assert (-not (Test-Path "$own\courtside.db")) "it copied nothing while the other copy was open"
+$copied = @(Get-ChildItem $own -Recurse -ErrorAction Ignore | Where-Object { $_.Name -match "^(importing|engine-secret|engine-cache|courtside\.db.*)$" })
+Assert ($copied.Count -eq 0) "it copied nothing while the other copy was open"
 $asks.CloseMainWindow() | Out-Null
 Wait-For "the Store copy to quit" { -not (Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" }) } | Out-Null
 
@@ -114,7 +119,7 @@ Wait-For "the Store copy to quit" { -not (Get-Process Courtside -ErrorAction Ign
 Close-Courtside $Installed
 Invoke-Sql "$old\courtside.db" "CREATE TABLE store_test AS SELECT 'from the downloaded copy' AS note" | Out-Null
 $secret = Get-Content "$old\engine-secret" -Raw
-$before = (Get-FileHash "$old\courtside.db").Hash
+$before = Get-Contents $old
 & $open; & $open # a double-click: only one may copy the leagues
 Wait-For "the Store copy's engine" { Get-Engine $app.InstallLocation }
 Assert (Test-Path "$own\courtside.db") "its database is in its own folder"
@@ -125,7 +130,8 @@ Assert ((Get-Content "$own\engine-secret" -Raw) -eq $secret) "so did the key to 
 Assert (Test-Path "$own\logs\engine.log") "its logs are where Help > Open engine log looks"
 Start-Sleep 25 # a downloaded copy would have looked for an update by now
 Assert (-not (Test-Path "$own\logs\updates.log")) "it leaves updates to the Store"
-Assert ((Get-FileHash "$old\courtside.db").Hash -eq $before) "the downloaded copy's database is unchanged"
+Assert ((Get-Contents $old) -eq $before) "every file of the downloaded copy is unchanged"
+Assert (-not (Test-Path "$own\importing")) "nothing half-copied is left behind"
 $redirected = @(Get-ChildItem "$data\LocalCache" -Recurse -File -ErrorAction Ignore)
 $redirected | ForEach-Object { "   redirected by Windows: $($_.FullName.Substring($data.Length))" }
 Assert (-not ($redirected | Where-Object { $_.Name -match "courtside\.db|engine-secret" })) "no second copy of its data in Windows' hidden folder"
@@ -141,4 +147,4 @@ Close-Courtside $app.InstallLocation
 "--- Uninstalled"
 Remove-AppxPackage $app.PackageFullName
 Wait-For "Windows to delete the Store copy's data" { -not (Test-Path $own) } 60 | Out-Null
-Assert ((Get-FileHash "$old\courtside.db").Hash -eq $before) "the downloaded copy's leagues are still there"
+Assert ((Get-Contents $old) -eq $before) "the downloaded copy's files are all still there, unchanged"

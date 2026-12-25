@@ -26,42 +26,71 @@ function storeDataDir(exe, localAppData) {
 /** True until the Store version's folder `to` has leagues, if `from`, a downloaded copy's folder, has some to bring. */
 const canImport = (from, to) => !fs.existsSync(path.join(to, "courtside.db")) && fs.existsSync(path.join(from, "courtside.db"));
 
-/** Whether a copy of Courtside has the data folder `dir` open: it keeps this file to itself for as long as it runs. */
+/** Whether a copy of Courtside has the data folder `dir` open: Chromium keeps this file to itself for as long as it runs. */
 function isOpen(dir) {
   try {
     fs.closeSync(fs.openSync(path.join(dir, "lockfile"), "r+"));
     return false; // left behind by a crash
   } catch (err) {
-    return err.code !== "ENOENT";
+    if (err.code === "ENOENT") return false;
+    if (err.code === "EBUSY") return true;
+    throw err;
   }
 }
 
+const partialDir = (to) => path.join(to, "importing");
+const remove = (file) => fsp.rm(file, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+
+/** Deletes what a try that didn't finish left in `to`: it can hold the leagues and the key to their sign-ins. */
+async function clearImport(to) {
+  await remove(partialDir(to));
+  if (!fs.existsSync(path.join(to, "courtside.db"))) for (const name of NEEDED) await remove(path.join(to, name));
+}
+
 /**
- * Copies a downloaded copy's data into `to`, and leaves `from` as it is. False if that copy was opened meanwhile,
- * which could tear the database in two. Nothing in `to` counts until the database is there, so it can always run
- * again. It never holds up the app: Windows ends one that doesn't answer a second click for 20 seconds.
+ * Copies a downloaded copy's data into `to`, and leaves `from` as it is. False if that copy was open meanwhile, which
+ * could tear the database in two. The database arrives last and everything else is cleared up after a failure, so
+ * it can always run again. It never holds up the app: a second click starts another Courtside, and Chromium has that
+ * one end the first if it doesn't answer for 20 seconds.
  */
 async function importData(from, to) {
-  const partial = path.join(to, "importing");
-  const remove = (dir) => fsp.rm(dir, { recursive: true, force: true });
-  const copy = async (name) => fs.existsSync(path.join(from, name))
-    && fsp.cp(path.join(from, name), path.join(partial, name), { recursive: true });
-  await remove(partial);
-  await fsp.mkdir(partial, { recursive: true });
-  for (const name of EXTRAS) {
-    await copy(name).catch((err) => {
-      console.error(`Left ${name} behind:`, err); // not worth keeping anyone from their leagues
-      return remove(path.join(partial, name));
-    });
+  const partial = partialDir(to);
+  const has = (dir, name) => fs.existsSync(path.join(dir, name));
+  const copy = async (name) => has(from, name) && fsp.cp(path.join(from, name), path.join(partial, name), { recursive: true });
+  const place = async (name) => {
+    await remove(path.join(to, name));
+    if (has(partial, name)) await move(path.join(partial, name), path.join(to, name));
+  };
+  // The extras aren't worth keeping anyone from their leagues.
+  const extras = async (step) => {
+    for (const name of EXTRAS) await step(name).catch((err) => console.error(`Left ${name} behind:`, err));
+  };
+  // Changes whenever something writes to the database.
+  const version = () => NEEDED.map((name) => has(from, name) && fs.statSync(path.join(from, name)).mtimeMs).join();
+  try {
+    await clearImport(to);
+    await fsp.mkdir(partial, { recursive: true });
+    const before = version();
+    for (const name of NEEDED) await copy(name);
+    if (isOpen(from) || version() !== before) return false;
+    for (const name of NEEDED) if (has(partial, name)) await flush(path.join(partial, name));
+    await extras((name) => copy(name).catch((err) => remove(path.join(partial, name)).then(() => { throw err; })));
+    await extras(place);
+    for (const name of NEEDED) await place(name);
+    return true;
+  } finally {
+    await clearImport(to).catch((err) => console.error("Couldn't clear up after copying:", err));
   }
-  for (const name of NEEDED) await copy(name);
-  if (isOpen(from)) return false;
-  for (const name of [...EXTRAS, ...NEEDED]) {
-    await remove(path.join(to, name)); // from a try that didn't finish
-    if (fs.existsSync(path.join(partial, name))) await move(path.join(partial, name), path.join(to, name));
+}
+
+/** Has Windows write a file out now, so a power cut can't leave the leagues' name on a file without them in it. */
+async function flush(file) {
+  const handle = await fsp.open(file, "r+");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
   }
-  await remove(partial).catch(() => {});
-  return true;
 }
 
 /** Windows won't rename a folder while a virus scanner has one of its new files open, which passes in a moment. */
@@ -76,4 +105,4 @@ async function move(from, to) {
   }
 }
 
-module.exports = { storeDataDir, canImport, isOpen, importData };
+module.exports = { storeDataDir, canImport, isOpen, clearImport, importData };

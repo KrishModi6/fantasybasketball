@@ -125,7 +125,7 @@ How a Store copy differs (`process.windowsStore` in `desktop/main.js`):
 - **Data:** it lives in `%LOCALAPPDATA%\Packages\<package>\LocalState\Courtside`, which Windows deletes on uninstall. The first launch copies the leagues from `%APPDATA%\Courtside` if a downloaded copy left some there. After that the two are separate. `desktop/store-data.js` explains why.
 - **Updates:** the Store installs them. The app never checks GitHub, and **Check for updates…** opens the Store.
 
-`desktop/scripts/test-store.ps1` checks all that on each build, with a throwaway certificate, because Windows only installs signed packages. If the Store's steps fail, a practice build fails with them, but a release still goes out on GitHub, without a **Microsoft-Store** artifact.
+`desktop/scripts/test-store.ps1` checks the data folder, the copying and that the app doesn't look for updates itself on each build, with a throwaway certificate, because Windows only installs signed packages. If the Store's steps fail, a practice build fails with them, but a release still goes out on GitHub, without a **Microsoft-Store** artifact.
 
 **The first submission** has to be made by hand in [Partner Center](https://partner.microsoft.com/dashboard):
 

@@ -20,7 +20,7 @@ const netSocket = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const macUpdate = require("./mac-update");
-const { storeDataDir, canImport, isOpen, importData } = require("./store-data");
+const { storeDataDir, canImport, isOpen, clearImport, importData } = require("./store-data");
 
 const SCHEME = "app";
 const HOST = "fbb";
@@ -664,10 +664,11 @@ async function bringLeagues(from, to) {
   const ask = async (message, detail, ...buttons) => buttons[(await dialog.showMessageBox({
     type: "warning", title: "Courtside", message, detail, buttons, cancelId: buttons.length - 1, noLink: true,
   })).response];
+  await clearImport(to).catch((err) => console.error("Couldn't clear up an earlier copy:", err));
   while (canImport(from, to)) {
-    // It may be on its way out: someone just closed it.
-    for (let tries = 0; isOpen(from) && tries < 10; tries++) await new Promise((done) => setTimeout(done, 300));
     try {
+      // It may be on its way out: someone just closed it.
+      for (let tries = 0; isOpen(from) && tries < 10; tries++) await new Promise((done) => setTimeout(done, 300));
       if (!isOpen(from) && await importData(from, to)) return true;
       if (await ask("Close the other Courtside first", "The copy of Courtside you downloaded is still open. "
         + "Close it, then try again, so your leagues come across.", "Try again", "Quit") === "Quit") return false;
