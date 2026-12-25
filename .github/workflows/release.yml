@@ -186,11 +186,13 @@ jobs:
         id: store-build
         if: runner.os == 'Windows'
         continue-on-error: ${{ github.ref_type == 'tag' || inputs.publish == true }}
+        timeout-minutes: 10
         run: npm --prefix desktop run dist:store
       - name: Self-test the Microsoft Store package
         id: store-test
         if: runner.os == 'Windows'
         continue-on-error: ${{ github.ref_type == 'tag' || inputs.publish == true }}
+        timeout-minutes: 10
         shell: pwsh
         run: ./desktop/scripts/test-store.ps1 -Package (Get-Item desktop\release\Courtside-Store-*.appx) -Installed "$env:RUNNER_TEMP\Courtside"
       # What the Store runs on a submission. Its optional tests don't count: one notes that Python can start programs.
@@ -198,6 +200,7 @@ jobs:
         id: store-certify
         if: runner.os == 'Windows'
         continue-on-error: ${{ github.ref_type == 'tag' || inputs.publish == true }}
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $report = "$env:RUNNER_TEMP\certification.xml"

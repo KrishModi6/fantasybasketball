@@ -33,8 +33,10 @@ function importData(from, to) {
   const partial = `${to}.partial`;
   fs.rmSync(partial, { recursive: true, force: true });
   fs.mkdirSync(partial, { recursive: true });
+  // With a filter Node copies folders in JavaScript. Its own code for that can take the whole app down, with no error
+  // to catch, over a folder it can't read or an accent in the path (as in a Windows user's name).
   const copy = (name) => fs.existsSync(path.join(from, name))
-    && fs.cpSync(path.join(from, name), path.join(partial, name), { recursive: true });
+    && fs.cpSync(path.join(from, name), path.join(partial, name), { recursive: true, filter: () => true });
   NEEDED.forEach(copy);
   for (const name of EXTRAS) {
     try {
@@ -44,7 +46,15 @@ function importData(from, to) {
       fs.rmSync(path.join(partial, name), { recursive: true, force: true });
     }
   }
-  fs.renameSync(partial, to);
+  // Windows won't rename a folder while a virus scanner has one of its new files open, which passes in a moment.
+  for (let tries = 0; ; tries++) {
+    try {
+      return fs.renameSync(partial, to);
+    } catch (err) {
+      if (tries === 20) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
 }
 
 module.exports = { storeDataDir, canImport, importData };
