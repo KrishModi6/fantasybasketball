@@ -344,8 +344,8 @@ class ToolBox:
                     "steps": [{"date": s["date"], "add": s["add_name"], "drop": _dropped(s)} for s in plan["steps"]],
                     "this_week_gain": _r(plan["delta_this_week"]), "win_prob_gain": _r(plan["win_prob_gain"], 3),
                     "rest_of_season_cost": _r(plan["ros_cost"], 0)},
-                "note": "A streamer counts for this week only. From the next matchup on his spot counts as a typical "
-                        "waiver pickup, so streaming doesn't change rest-of-season numbers.",
+                "note": "A streamer counts for this week. From the next matchup on his spot counts as a typical waiver "
+                        "pickup, unless he's better than one, so an ordinary streamer doesn't change rest-of-season numbers.",
             },
         }
 

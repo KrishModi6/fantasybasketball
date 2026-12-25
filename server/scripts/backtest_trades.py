@@ -221,7 +221,8 @@ def main() -> None:
     r.add_argument("--trades", type=int, default=TRADES)
     r.add_argument("--tag", default="", help="suffix of the projections file (backtest_sims prepare --tag)")
     r.add_argument("--inputs", type=Path, help="where the projections files are (default: data/cache/sims)")
-    r.add_argument("--categories", action="store_true", help="nine-category leagues instead of points")
+    r.add_argument("--categories", nargs="?", const=",".join(NINE_CAT),
+                   help="category leagues instead of points: nine, or your own with commas between them")
     r.add_argument("--out", type=Path, required=True)
     rep = sub.add_parser("report")
     rep.add_argument("paths", type=Path, nargs="+")
@@ -234,7 +235,7 @@ def main() -> None:
     season = B.load_season(args.season, args.tag)
     if args.categories:
         season.settings = season.settings.model_copy(update={
-            "scoring": ScoringSettings(kind="categories", categories=NINE_CAT)})
+            "scoring": ScoringSettings(kind="categories", categories=args.categories.split(","))})
     args.out.mkdir(parents=True, exist_ok=True)
     for league in B._range(args.leagues):
         t = time.time()

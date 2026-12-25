@@ -88,7 +88,8 @@ app.add_middleware(LocalHostOnly)  # added last, so it runs first
 async def saved_at_once(request: Request, exc: IntegrityError) -> JSONResponse:
     """Two people adding the same thing at the same moment, such as the first adjustment to a player: each found
     nothing there yet, and the database kept only one."""
-    log.warning("%s %s met another change: %s", request.method, request.url.path, exc.orig)
+    said = str(exc.orig).partition("\n")[0]  # Postgres goes on with the values themselves, such as an e-mail address
+    log.warning("%s %s met another change: %s", request.method, request.url.path, said)
     return JSONResponse({"detail": "Someone else changed this at the same moment. Try again."}, status_code=409)
 
 

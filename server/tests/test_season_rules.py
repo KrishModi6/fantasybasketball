@@ -14,9 +14,9 @@ from factories import make_line, make_snapshot
 from fbb.connectors.base import ConnectorError
 from fbb.connectors.espn import parse_settings, parse_teams
 from fbb.context import AnalysisContext
-from fbb.improve import _swap, add_drop_moves, lineup_plan, streaming_moves, week_opponent
+from fbb.improve import _room, _swap, add_drop_moves, lineup_plan, streaming_moves, week_opponent
 from fbb.matchup_sim import MatchupSimulator
-from fbb.models import RosterEntry, ScoringSettings
+from fbb.models import LeagueSnapshot, RosterEntry, ScoringSettings
 from fbb.projections import ProjectionEngine
 from fbb.rosters import (FA_SKIP, SeasonRoster, ir_stash, next_matchup_day, pickup_pool, season_roster, season_window,
                          season_windows)
@@ -151,7 +151,24 @@ def test_a_team_over_its_limit_still_has_its_open_ir_slot():
     more = context(snap)
     over = season_roster(more, 1, more.team_roster(1))
     assert len(full.spare) == len(over.spare) == 1
-    assert season_window(more, 1, over).mean > season_window(ctx, 1, full).mean
+    # He takes the place of whoever goes for him, his double, so nothing else changes (more teammates, a hair less each).
+    assert season_window(more, 1, over).mean == pytest.approx(season_window(ctx, 1, full).mean, rel=1e-3)
+
+
+def test_a_player_cut_for_the_roster_limit_doesnt_come_back_next_week():
+    snap = make_snapshot()
+    star = snap.players["1"].model_copy(update={"id": "new", "name": "New", "fantasy_team_id": 1})
+    snap.players["new"] = star
+    snap.team(1).roster.append(RosterEntry(player_id="new"))  # one too many
+    ctx = context(snap)
+    roster = ctx.team_roster(1)
+    r = season_roster(ctx, 1, roster)
+    returns = ctx.returns(1, r.roster, r.leaves, r.joins)
+    gone, = (p for p, (_, back) in returns.cuts.items() if back is None)
+    assert len(returns.goes) > 1  # pickups join from the next matchup on, so there's a later stretch to come back in
+    assert not any(ctx.stays(gone, returns).values())
+    cut = season_roster(ctx, 1, [p for p in roster if p != gone])
+    assert season_window(ctx, 1, r).mean == pytest.approx(season_window(ctx, 1, cut).mean)
 
 
 def test_with_no_games_left_no_injury_costs_a_team_anything():
@@ -225,6 +242,96 @@ def test_a_pickup_for_somebody_playing_tonight_starts_tomorrow():
     assert out["moves"] and all(ctx.started(m["drop"]) for m in out["moves"])
     assert all(m["games_this_week"] == pytest.approx(ctx.expected_games(m["add"], tomorrow_on)) for m in out["moves"])
     assert out["plan"] is None or out["plan"]["steps"][0]["period"] > day
+
+
+def test_a_pickup_waits_for_the_player_who_has_to_go_to_ir_for_him():
+    # He's out, but his team is playing, so ESPN has him locked on the bench until tomorrow like everyone else in that game.
+    ctx, day = _tonight({t: -2 for t in make_snapshot().schedule.games[2]})
+    snap = ctx.s
+    now_on, hurt = snap.schedule.games[day][0], snap.team(1).roster[6].player_id
+    snap.schedule.team_tips[day][now_on] = snap.fetched_at - timedelta(hours=0.5)
+    snap.players[hurt].pro_team, snap.players[hurt].injury_status = now_on, "OUT"
+    snap.players[hurt].expected_return = snap.schedule.period_dates[day] + timedelta(days=20)
+    ctx = context(snap)
+    roster, week = ctx.team_roster(1), ctx.matchup_days(1)
+    assert _room(ctx, 1, roster) == (True, hurt) and ctx.started(hurt)
+    base = ctx.project_window(roster, week, team_id=1)
+    tonight = [p.id for p in snap.free_agents() if ctx.first_day(p.id) == day and ctx.p_play(p.id).get(day)]
+    out = streaming_moves(ctx, 1, limit=30)
+    moves = {m["add"]: m for m in [*add_drop_moves(ctx, 1, ctx.project_window(roster, team_id=1), limit=30), *out["moves"]]}
+    assert set(tonight) & set(moves)
+    for fa, m in moves.items():
+        from_tomorrow = ctx.project_window(roster + [fa], week, team_id=1, joins={fa: day + 1})
+        assert m["to_ir"] == hurt and m["delta_this_week"] == pytest.approx(from_tomorrow.mean - base.mean)
+    assert out["plan"] is None or out["plan"]["steps"][0]["period"] > day
+
+
+def _late_game(days_left: int) -> tuple[LeagueSnapshot, int, list[str]]:
+    """The night's early games are over, with all of team 1 in them but its last player, who's off. The free agents play late.
+    The matchup ends ``days_left`` days after tonight. Its last four players are ones the season can do without."""
+    ctx, day = _tonight({})
+    snap = ctx.s
+    late, done = snap.schedule.games[day][0], snap.schedule.games[day][1]
+    snap.schedule.team_tips[day] |= {late: snap.fetched_at + timedelta(hours=2), done: snap.fetched_at - timedelta(hours=4)}
+    snap.settings.matchup_periods[1] = list(range(1, day + days_left + 1))
+    roster = [e.player_id for e in snap.team(1).roster]
+    idle = next(t for t in sorted({p.pro_team for p in snap.players.values()}) if t not in snap.schedule.games[day])
+    for pid in roster:
+        snap.players[pid].pro_team = done
+    snap.players[roster[7]].pro_team = idle
+    for free in snap.free_agents():
+        free.pro_team, free.eligible_slots, free.positions = late, [], ["PG", "SF", "C"]
+    snap.team(1).roster[4].slot = "BE"  # there's a starting slot open for the late game
+    for d in range(day + 1, day + days_left + 1):
+        snap.schedule.games[d] = ["NEXT"]
+    return snap, day, roster
+
+
+def _spare_parts(snap, roster: list[str]) -> AnalysisContext:
+    ctx = context(snap)
+    for pid in roster[4:]:
+        ctx.value_pg[pid] = 0.1
+    ctx._ros_value.clear()
+    assert [ctx.started(p) for p in roster[4:]] == [True, True, True, False]
+    return ctx
+
+
+def test_a_late_pickup_goes_in_for_somebody_who_isnt_playing_yet():
+    # The last night of a matchup: three players with nothing left this week are locked, and only a fourth can go.
+    snap, day, roster = _late_game(0)
+    out = streaming_moves(_spare_parts(snap, roster), 1)
+    assert out["moves"] and {m["drop"] for m in out["moves"]} == {roster[7]} and out["moves"][0]["delta_this_week"] > 1
+
+
+def test_a_streaming_plan_starts_tonight_if_somebody_can_still_go():
+    # One free agent plays tonight and another tomorrow. In a locked player's spot there's only time for tomorrow's.
+    snap, day, roster = _late_game(1)
+    tonight, tomorrow, *rest = [p.id for p in snap.free_agents()]
+    snap.players[tomorrow].pro_team = "NEXT"
+    for pid in rest:
+        snap.players[pid].pro_team = "OFF"  # nothing this week, but worth a spot after it
+    for d in range(day + 2, max(snap.schedule.games) + 1):
+        snap.schedule.games[d].append("OFF")
+    steps = streaming_moves(_spare_parts(snap, roster), 1)["plan"]["steps"]
+    assert [(s["period"], s["add"], s["drop"]) for s in steps] == [(day, tonight, roster[7]), (day + 1, tomorrow, tonight)]
+
+
+def test_a_move_that_adds_nothing_isnt_shown(monkeypatch):
+    # With every game of the matchup over nobody can help. The same points added up in another order can still differ in the
+    # last digits, which used to pass for a gain.
+    snap, day, roster = _late_game(0)
+    snap.schedule.team_tips[day] = {t: snap.fetched_at - timedelta(hours=4) for t in snap.schedule.games[day]}
+    snap.matchups = [m for m in snap.matchups if m.matchup_period != 1]
+    ctx, plain = context(snap), AnalysisContext.project_window
+
+    def rounded_badly(self, players, *args, **kwargs):
+        w = plain(self, players, *args, **kwargs)
+        w.mean += 1e-13 * len(set(players) - set(roster))
+        return w
+
+    monkeypatch.setattr(AnalysisContext, "project_window", rounded_badly)
+    out = streaming_moves(ctx, 1)
+    assert not out["moves"] and out["plan"] is None
 
 
 @pytest.mark.parametrize("categories", [False, True])

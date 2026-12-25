@@ -8,10 +8,10 @@ Run at 7:30 AM and 6:30 PM US Eastern on AWS by the Lambda function courtside-da
      80% ranges against the real scores) into sims/daily/<season>/<day>.json and latest.json;
   3. add a new batch of leagues to the pool, sized so the runs spend about budget(day) of Lambda each.
      They run in the background, Lambda queueing what it can't run at once, and the next run scores them.
-The pool belongs to the weeks finished (run daily-<season>-w<weeks>): every run until the next week ends adds
-leagues the earlier ones didn't play, so the numbers get steadier through the week. When a week ends a new
-pool starts, and its first FIRST_SLICE leagues are played and scored straight away. Before the season's first
-matchup week ends there is nothing to score, and it stops after step 1.
+The pool belongs to the weeks finished and the engine's version (run daily-<season>-w<weeks>-<ENGINE>): every
+run until the next week ends adds leagues the earlier ones didn't play, so the numbers get steadier through the
+week. When a week ends a new pool starts, and its first FIRST_SLICE leagues are played and scored straight away.
+Before the season's first matchup week ends there is nothing to score, and it stops after step 1.
 
 Usage: python -m scripts.daily_sims [--season 2027] [--leagues 200] [--profile courtside]
 """

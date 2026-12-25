@@ -22,13 +22,13 @@ The agent runs the same code as the rest of the app (`server/app/services/ai_too
 | `simulate_matchup` | The Monte Carlo matchup simulator (10,000 runs, as on the Matchups page), with players benched if asked |
 | `lineup_choices` | Who to start and who to sit on each day left in this week's matchup |
 | `league_trades` | Trades the league has completed: each side's numbers, the league's votes and any ruling |
-| `league_news` | Recent headlines and injury changes (context only, never a reason to override the numbers) |
+| `league_news` | Recent headlines, with the league's players they mention (context only, never a reason to override the numbers) |
 
 Quick questions on the page include trade ideas and completed-trade review. Asking from **Analyze**, **Target a player** or **Shop a player** runs the same engine with the submitted teams, players and package sizes and sends those results to the assistant. Completed-trade review uses the league's actual transactions, votes and rulings. Follow-ups continue the conversation through `previous_response_id`. An expired conversation can be retried as a new question.
 
 Quick questions for waivers, matchups, injuries, season outlooks, and rankings compute their league evidence before the model writes. Trade advice reports whether the engine supports sending the package, revising it, or holding your roster. An offer has to improve your projected lineup and preserve it on season averages before the assistant can recommend it.
 
-Only the question and the tool results the model asks for are sent to OpenAI. ESPN cookies, accounts and the rest of the database never leave the server.
+Each question goes to OpenAI with your league's name, scoring and lineup rules, your team's name, and the results used to answer it. Those can include team and manager names, votes and the admin's notes on rulings. ESPN cookies, accounts and the rest of the database never leave the server.
 
 ## Where the OpenAI key lives
 
@@ -36,7 +36,7 @@ The server picks a transport from its settings (`server/app/services/ai.py`):
 
 | Mode | Settings | Used by |
 |---|---|---|
-| `direct` | The user's own key, saved under **Assistant > Your OpenAI key** | Anyone who wants to use their own OpenAI account; it's checked against OpenAI, stored encrypted, and used only for that user's questions |
+| `direct` | The user's own key, saved in the Assistant tab's settings, under **OpenAI API key** | Anyone who wants to use their own OpenAI account; it's checked against OpenAI, stored encrypted, and used only for that user's questions |
 | `direct` | `FBB_OPENAI_API_KEY` | A hosted server that holds its own key |
 | `proxy` | `FBB_AI_PROXY_URL` + `FBB_AI_PROXY_TOKEN` | The desktop app: the key stays in Cloudflare |
 | `off` | neither | The Assistant tab explains how to turn it on |

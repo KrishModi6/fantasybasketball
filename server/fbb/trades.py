@@ -379,19 +379,31 @@ class TradeEvaluator:
                 self._base_sim = simulate_season(self.ctx, MatchupModel(self.ctx, self.base))
             return self._base_sim
 
-    def _side(self, team_id: int, gives: list[str], receives: list[str], pool: list[str]) -> tuple[TradeSide, SeasonRoster]:
+    def _side(self, team_id: int, gives: list[str], receives: list[str], pool: list[str], wait: bool = False,
+              going: Collection[str] = ()) -> tuple[TradeSide, SeasonRoster]:
+        """One team's side of a trade, and the roster it plays the season out with. ``wait``: everyone changes teams tomorrow.
+        ``going``: who the team drops for it, when that's been settled."""
         ctx = self.ctx
         own = ctx.team_roster(team_id)
 
+        def settle(roster: list[str]) -> SeasonRoster:
+            r = season_roster(ctx, team_id, roster, pool)
+            if wait:
+                tomorrow, out = ctx.s.current_period + 1, [p for p in own if p not in roster]
+                r.roster += out
+                r.leaves |= dict.fromkeys(out, tomorrow)
+                r.joins |= {p: tomorrow for p in roster if p not in own}
+            return r
+
         def left_with(roster: list[str], drop: str) -> float:
             """What the team would win with him gone: points, or categories."""
-            w = self._window(team_id, season_roster(ctx, team_id, [p for p in roster if p != drop], pool))
+            w = self._window(team_id, settle([p for p in roster if p != drop]))
             return w.mean if ctx.is_points else float(self.yard().categories(team_id, w).sum())
 
         # The lowest season value isn't always the one a team misses least: positions, schedules and categories count too.
-        roster, drops, adds = apply_trade(ctx, team_id, gives, receives, pool, pick=lambda roster, cands: max(
-            cands[:DROP_CHOICES], key=lambda p: left_with(roster, p)))
-        settled = season_roster(ctx, team_id, roster, pool)
+        roster, drops, adds = apply_trade(ctx, team_id, gives, receives, pool, pick=lambda roster, cands: next(
+            (p for p in going if p in cands), None) or max(cands[:DROP_CHOICES], key=lambda p: left_with(roster, p)))
+        settled, gone = settle(roster), [p for p in own if p not in roster]
         after = self._window(team_id, settled)
         baseline, before = self.baseline(team_id), self.base[team_id]
         if not (gives and receives):
@@ -399,7 +411,7 @@ class TradeEvaluator:
             change = after.mean - before.mean if ctx.is_points else (
                 self.yard().categories(team_id, after).sum() - self.yard().categories(team_id, before).sum())
             if change < 0 if receives else change > 0:
-                settled, after = baseline, before
+                settled, after, gone = baseline, before, []
         moved = {*gives, *receives, *drops}
         spots = [[p, fa] for p, fa in dict(baseline.spots + settled.spots).items() if p in moved]
         # Drops when an injured player comes back that the trade causes: one the team faced anyway isn't news. They're
@@ -412,7 +424,7 @@ class TradeEvaluator:
                          receives=list(receives), auto_drops=drops, auto_adds=adds, open_spot_adds=baseline.fills,
                          counted_as_pickups=spots, return_drops=return_drops)
         side.incoming = [p for p in settled.roster if p not in baseline.roster]
-        side.outgoing = [p for p in baseline.roster if p not in settled.roster]
+        side.outgoing = [p for p in baseline.roster if p in gone or p not in settled.roster]
         side.raw_value_delta = (sum(self.values[p]["ros_value"] for p in receives + adds)
                                 - sum(self.values[p]["ros_value"] for p in gives + drops))
         as_is = self._window(team_id, SeasonRoster(own))
@@ -481,17 +493,28 @@ class TradeEvaluator:
             side.categories.append({"category": c, "before": a, "after": b, "delta": b - a, "change": change,
                                     "before_total": float(totals[0][i]) / per, "after_total": float(totals[1][i]) / per})
 
+    def _locked(self, sends: dict[int, dict[str, int]], sides: Collection[TradeSide] = ()) -> list[str]:
+        """The players in a trade, or dropped for it, whose game today has started. ESPN locks them until tomorrow."""
+        players = [p for out in sends.values() for p in out] + [p for s in sides for p in s.auto_drops]
+        return [p for p in dict.fromkeys(players) if self.ctx.started(p)]
+
     def _trade_sides(self, teams: list[int], sends: dict[int, dict[str, int]], receives: dict[int, list[str]],
-                     ) -> tuple[list[TradeSide], dict[int, SeasonRoster]]:
+                     drops: dict[int, list[str]] | None = None) -> tuple[list[TradeSide], dict[int, SeasonRoster]]:
         """Every team's side of a trade, and the roster it plays the season out with. A free agent one of them signs for a spot
-        the trade opens isn't there for the others."""
+        the trade opens isn't there for the others. A trade moves everyone in it at once, so when one of them is locked they
+        all change teams tomorrow: otherwise one team would have both of tonight's games, and the other neither. ``drops``:
+        who each team drops for it, one of them locked."""
+        wait = drops is not None or bool(self._locked(sends))
         claimed: set[str] = set()
         by_team, rosters = {}, {}
         for t in sorted(teams):
             pool = [p for p in self.pool if p not in claimed] if claimed else self.pool
-            by_team[t], rosters[t] = self._side(t, list(sends[t]), receives[t], pool)
+            by_team[t], rosters[t] = self._side(t, list(sends[t]), receives[t], pool, wait, (drops or {}).get(t, ()))
             claimed.update(by_team[t].auto_adds)
-        return [by_team[t] for t in teams], rosters
+        sides = [by_team[t] for t in teams]
+        if not wait and self._locked(sends, sides):
+            return self._trade_sides(teams, sends, receives, {s.team_id: s.auto_drops for s in sides})
+        return sides, rosters
 
     def evaluate(self, team_a: int, team_b: int, a_gives: list[str], b_gives: list[str], with_sim: bool = True) -> dict:
         return self.evaluate_multi({team_a: {p: team_b for p in a_gives}, team_b: {p: team_a for p in b_gives}}, with_sim)
@@ -544,7 +567,7 @@ class TradeEvaluator:
             "moves": [{"player_id": p, "from_team": t, "to_team": to} for t, out in sends.items() for p, to in out.items()],
             "sides": [asdict(s) for s in sides],
             "players": players,
-            "math": self._math(sides, sends),
+            "math": self._math(sides, sends, self._locked(sends, sides)),
             "summary": _summary(sides),
             "fairness": {**_fairness(sides), "reason": _balanced_reason(sides, ctx.proj, self.values)},
             "package_check": self.package_values().assess(sides),
@@ -599,9 +622,12 @@ class TradeEvaluator:
             "season_fp_pg": pr.season_fp_pg, "recent_fp_pg": pr.recent_fp_pg,
         }
 
-    def _math(self, sides: list[TradeSide], sends: dict[int, dict[str, int]]) -> list[dict]:
+    def _math(self, sides: list[TradeSide], sends: dict[int, dict[str, int]], locked: Collection[str] = ()) -> list[dict]:
+        """How each side's numbers came about, in words. ``locked``: the players the trade has to wait for until tomorrow."""
         ctx = self.ctx
         steps = []
+        waits = [f"{', '.join(ctx.proj[p].name for p in locked)} can't be moved until tomorrow, because ESPN locks a player "
+                 "when his game starts. So the trade counts from tomorrow for everyone in it."] if locked else []
         raw = "points" if ctx.is_points else "value (every category, scaled by how much it swings)"
         for s in sides:
             name = s.team_name
@@ -617,6 +643,7 @@ class TradeEvaluator:
                 f"Receives {len(s.receives)} player{'' if len(s.receives) == 1 else 's'} worth {got:,.0f} projected ROS {raw} "
                 f"({'FP/G' if ctx.is_points else 'value per game'} × expected games), gives {len(s.gives)} worth {gave:,.0f}: "
                 f"raw {got - gave:+,.0f}.",
+                *waits,
             ]
             named = lambda ps: ", ".join(f"{ctx.proj[p].name} ({self.values[p]['ros_value']:,.0f})" for p in ps)  # noqa: E731
             if s.open_spot_adds:

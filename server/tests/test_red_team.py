@@ -370,6 +370,80 @@ def test_a_trade_during_a_game_leaves_that_game_with_the_team_it_started_for(cat
         assert s["after_playoff_odds"] == pytest.approx(s["before_playoff_odds"], abs=0.02)
 
 
+@pytest.mark.parametrize("categories", [False, True])
+@pytest.mark.parametrize("day", [16, 21])  # in the middle of a matchup, and its last night
+def test_a_trade_with_somebody_playing_waits_for_everyone_in_it(categories, day):
+    # One of the two is playing and the other's game is still to come. Moving only the second would give his new team
+    # both of tonight's games, and his old one neither: 28 points for swapping a player for his double.
+    def tonight(snap, proj):
+        _evening(snap, day, hours=0.5)
+        names.append(next(e.player_id for e in snap.team(1).roster
+                          if e.slot == "UT" and snap.players[e.player_id].pro_team in snap.schedule.games[day]))
+        names.append(next(e.player_id for e in snap.team(2).roster if e.slot == "BE"))
+        alike(snap, proj, *names)
+        team = snap.players[names[0]].pro_team
+        for games in snap.schedule.games.values():  # his double's team has the same games, two hours later
+            if team in games:
+                games.append("LATE")
+        snap.players[names[1]].pro_team = proj[names[1]].pro_team = "LATE"
+        snap.schedule.team_tips[day]["LATE"] = snap.fetched_at + timedelta(hours=2)
+
+    names: list[str] = []
+    ctx = league(tonight, categories, seed=5)
+    assert ctx.started(names[0]) and not ctx.started(names[1]) and ctx.p_play(names[1])[day] > 0
+    zero = pytest.approx(0, abs=0.002 if categories else 1e-6)
+    for s in TradeEvaluator(ctx).evaluate(1, 2, names[:1], names[1:])["sides"]:
+        assert s["delta_ros"] == zero and s["delta_this_week"] == zero and s["grade"] == "fair"
+        assert s["gives"] == s["outgoing"] and s["receives"] == s["incoming"]
+
+
+def test_a_trade_waits_for_the_player_a_team_has_to_drop_for_it():
+    # Two for one with a full roster. Nobody in the trade has played yet, but the player who has to go for it is playing.
+    def tonight(snap, proj):
+        _evening(snap, 16, hours=-2)
+        entry = snap.team(1).roster[4]
+        weak = entry.player_id
+        for games in snap.schedule.games.values():
+            if snap.players[weak].pro_team in games:
+                games.append("LIVE")
+        games_tonight = snap.schedule.games[16]
+        games_tonight += ["LIVE"] * ("LIVE" not in games_tonight)
+        snap.players[weak].pro_team = proj[weak].pro_team = "LIVE"
+        snap.schedule.team_tips[16]["LIVE"] = snap.fetched_at - timedelta(hours=0.5)
+        proj[weak].fp_pg = 1.0
+        names.append(weak)
+
+    names: list[str] = []
+    ctx = league(tonight, seed=5)
+    ev = TradeEvaluator(ctx)
+    get = [p for p in ctx.team_roster(2) if ctx.p_play(p).get(16)][:2]
+    give = ctx.team_roster(1)[0]
+    r = ev.evaluate(1, 2, [give], get, with_sim=False)
+    assert r["sides"][0]["auto_drops"] == names and not any(map(ctx.started, [give, *get]))
+    _, rosters = ev._trade_sides([1, 2], {1: {give: 2}, 2: dict.fromkeys(get, 1)}, {1: get, 2: [give]})
+    for team, after in rosters.items():
+        night = ctx.project_window(after.roster, [16], team_id=team, leaves=after.leaves, joins=after.joins)
+        assert night.points == pytest.approx(ctx.project_window(ctx.team_roster(team), [16], team_id=team).points)
+    assert all("until tomorrow" in " ".join(step["lines"]) for step in r["math"])
+
+
+def test_a_trade_that_waits_for_a_drop_still_drops_him():
+    # Two for one again. Player 4 has to go for it, and he's playing. By tomorrow the team would miss player 5 a bit less,
+    # since his game tonight will be in the books, but then nothing on the page would say what the trade waits for.
+    def tonight(snap, proj):
+        _evening(snap, 16, hours=0.5)
+        for team in snap.schedule.games[16][1::2]:  # half of the games are still to come
+            snap.schedule.team_tips[16][team] = snap.fetched_at + timedelta(hours=2)
+
+    ctx = league(tonight, seed=36)
+    ev = TradeEvaluator(ctx)
+    today, tomorrow = (ev._side(1, ["3"], ["9", "11"], ev.pool, wait)[0].auto_drops for wait in (False, True))
+    assert today == ["4"] and tomorrow == ["5"] and ctx.started("4") and not ctx.started("5")
+    r = ev.evaluate(1, 2, ["3"], ["9", "11"], with_sim=False)
+    assert r["sides"][0]["auto_drops"] == ["4"]
+    assert f"{ctx.proj['4'].name} can't be moved until tomorrow" in " ".join(r["math"][0]["lines"])
+
+
 def test_a_trade_changes_this_week_from_tomorrow_on_once_games_have_started():
     def this_week(hours: float) -> list[float]:
         ctx = league(lambda snap, proj: _evening(snap, 16, hours), seed=5)

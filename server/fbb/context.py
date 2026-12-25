@@ -622,7 +622,8 @@ class AnalysisContext:
         since = {p: max(self.first_day(p), joins.get(p, 0)) for p in roster}
         firsts = sorted({self.s.current_period, *since.values(), *leaves.values()})
         for first, until in zip(firsts, [*firsts[1:], math.inf]):
-            goes: dict[str, tuple[tuple[str, ...], int, int]] = {}
+            # Whoever went for good stays gone, however the roster changes after it.
+            goes: dict[str, tuple[tuple[str, ...], int, int]] = {p: ((), 0, 0) for p, (_, back) in res.cuts.items() if back is None}
             later = self.day_to_mp.get(first, 0) > self.s.current_matchup_period
             here = [p for p in roster if since[p] <= first < leaves.get(p, math.inf) and res.cuts.get(p, (0, ""))[1] is not None]
             out = [p for p in injured if p in here]

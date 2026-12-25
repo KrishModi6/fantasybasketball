@@ -33,8 +33,8 @@ Base URL: your server, e.g. `http://localhost:8000`. Interactive docs (Swagger U
 | Method | Path | Who | Notes |
 |---|---|---|---|
 | GET | `/api/leagues/{id}/members` | member | |
-| POST | `/api/leagues/{id}/members/me/team` | member | `{team_id \| null}`: claim/release your team (`409` if taken) |
-| PATCH | `/api/leagues/{id}/members/{user_id}` | owner | `{team_id?, role?}` |
+| POST | `/api/leagues/{id}/members/me/team` | member | `{team_id \| null}`: claim/release your team (`409` if taken, `404` if the league has no such team) |
+| PATCH | `/api/leagues/{id}/members/{user_id}` | owner | `{team_id?, role?}` (`404` if the league has no such team; a member who had the team loses it; `team_id: null` leaves them without one) |
 | DELETE | `/api/leagues/{id}/members/{user_id}` | owner, or self | Leave / remove |
 | GET / POST | `/api/leagues/{id}/invites` | owner | POST `{expires_in_days?, max_uses?}` → `{code, url, …}` |
 | DELETE | `/api/leagues/{id}/invites/{code}` | owner | Revoke |
@@ -55,7 +55,7 @@ Base URL: your server, e.g. `http://localhost:8000`. Interactive docs (Swagger U
 | GET | `/api/leagues/{id}/news` | ESPN headlines with linked players |
 | GET | `/api/leagues/{id}/activity` | League feed |
 
-A league with no data yet returns `409` from analytics endpoints, with the last sync error.
+A league with no data yet returns `409` from analytics endpoints, with the last sync error. When two people save the same new thing at the same moment, such as the first adjustment to a player, one of them gets a `409` and can try again.
 
 ## Matchups
 | Method | Path | Notes |
@@ -67,7 +67,7 @@ A league with no data yet returns `409` from analytics endpoints, with the last 
 ## Trades
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/api/leagues/{id}/trades/evaluate` | `{team_a, team_b, a_gives: [player_id], b_gives: [player_id]}` → `{teams, moves, sides[2], players, math, summary, fairness}`. Three-team trade: add `team_c`, `c_gives` and `send_to: {player_id: team_id}` (the team that gets each player); `sides` then has three entries. `fairness.reason` says in plain words why a balanced trade is balanced (empty for any other trade). Each side lists `auto_drops` and `auto_adds` (forced by roster size), `open_spot_adds` (free agents its open spots get either way, part of the comparison) and `counted_as_pickups` (`[player, free agent]`: players traded away or dropped who project below a pickup, valued as that pickup). `closed` is true once the league's trade deadline has passed; the three finders below return it too |
+| POST | `/api/leagues/{id}/trades/evaluate` | `{team_a, team_b, a_gives: [player_id], b_gives: [player_id]}` → `{teams, moves, sides[2], players, math, summary, fairness}`. Three-team trade: add `team_c`, `c_gives` and `send_to: {player_id: team_id}` (the team that gets each player); `sides` then has three entries. `fairness.reason` says in plain words why a balanced trade is balanced (empty for any other trade). Each side lists `auto_drops` and `auto_adds` (forced by roster size), `open_spot_adds` (free agents its open spots get either way, part of the comparison) and `counted_as_pickups` (`[player, free agent]`: players traded away or dropped who project below a pickup, valued as that pickup). `closed` is true once the league's trade deadline has passed; the four finders below return it too |
 | GET | `/api/leagues/{id}/trades/suggestions?team_id=&sizes=1-1,2-2&partner_id=` | Ranked trade ideas for the listed package sizes (give-get, 1 to 3 each way, e.g. `sizes=3-3`). Without `sizes`: every size up to `max_give`-for-`max_get` (default 2, at most 3), or only that size with `exact=true` |
 | GET | `/api/leagues/{id}/trades/offers?team_id=&target=&target=&give=1,2,3` | What to offer for 1 to 3 players (`target`, repeated) who are all on one other team. `give` lists how many of your players an offer may include. → `{partner_id, partner_name, get, get_names, offers, closest, checked}`: `offers` are the ones the partner accepts (doesn't lose on Courtside's projection or on the season averages, and gets a player nearly as good as the best one it sends), best for you first; `closest` (only when there are none) are the refusals that came nearest. `422` with a message saying what to fix if the targets are free agents, your own players or on two teams |
 | GET | `/api/leagues/{id}/trades/asks?team_id=&player=&player=&partner_id=&get=1,2,3` | What to ask for 1 to 3 of your own players (`player`, repeated) from `partner_id`, or from every other team without it. `get` lists how many of their players a package may include. → `{partner_id, partner_name, give, give_names, offers, closest, checked}`: `offers` (each with its `partner_id`, `get` and `get_names`) are fair to both teams (on Courtside's projection and on the season averages, with the best player in the deal coming back with one nearly as good), the most for you first; `closest` (only when there are none) are the partner's refusals that came nearest. `422` with a message if the players aren't yours |

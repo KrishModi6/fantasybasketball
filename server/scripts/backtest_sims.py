@@ -509,11 +509,13 @@ def real_score(season: Season, roster: list[str], on_ir: set[str], days: list[in
     return total, starts
 
 
-def real_week(season: Season, mp: int, rosters: dict[int, list[str]], ir: dict[int, str | None]) -> dict[int, tuple[float, int]]:
-    """Every team's real score and starts in a week, its lineups set by the base projections."""
+def real_week(season: Season, mp: int, rosters: dict[int, list[str]], ir: dict[int, str | None],
+              actual=None) -> dict[int, tuple[float, int]]:
+    """Every team's real score (or whatever ``actual`` totals) and starts in a week, its lineups set by the base
+    projections."""
     value = {pid: pr.fp_pg for pid, pr in season.proj[mp].items()}
-    return {tid: real_score(season, roster + ([ir[tid]] if ir[tid] else []), {ir[tid]} - {None}, season.mps[mp], value)
-            for tid, roster in rosters.items()}
+    return {tid: real_score(season, roster + ([ir[tid]] if ir[tid] else []), {ir[tid]} - {None}, season.mps[mp], value,
+                            actual) for tid, roster in rosters.items()}
 
 
 def round_robin_schedule() -> list[tuple[int, int, int]]:

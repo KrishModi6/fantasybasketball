@@ -20,6 +20,7 @@ DROP_CANDIDATES = 4
 STREAMERS = 25  # free agents tried for a one-week pickup, by what they'd bring this week
 STREAM_DROPS = 3  # players tried as the one who makes room
 MIN_ADD_GAIN = 0.15  # an add in the day-by-day plan has to bring this share of a typical pickup's game
+NOTHING = 1e-6  # a gain no bigger than this is rounding in the last digits, not a reason to make a move
 
 
 def _weeks(ctx: AnalysisContext, days: list[int]) -> float:
@@ -116,18 +117,20 @@ def _droppable(ctx: AnalysisContext, team_id: int, roster: list[str]) -> list[st
     return [p for p in roster if p not in on_ir and ctx.s.players[p].injury_status != "INJURY_RESERVE"]
 
 
-def _swap_day(ctx: AnalysisContext, add: str, drop: str | None) -> int:
-    """The day ``add`` can take ``drop``'s place: when his waiver claim clears, and not today if either's game has
-    started (ESPN locks a player at tip-off until the next day)."""
-    return max(ctx.first_day(add), ctx.s.current_period + 1 if drop is not None and ctx.started(drop) else 0)
+def _swap_day(ctx: AnalysisContext, add: str, out: str | None) -> int:
+    """The day ``add`` can take the place of ``out``, who's dropped or goes to IR for him: when his waiver claim clears, and
+    not today if either's game has started (ESPN locks a player at tip-off until the next day)."""
+    return max(ctx.first_day(add), ctx.s.current_period + 1 if out is not None and ctx.started(out) else 0)
 
 
-def _swap(ctx: AnalysisContext, roster: list[str], add: str, drop: str | None) -> SeasonRoster:
-    """The roster after adding ``add`` for ``drop``, who plays until the day they change places."""
-    new, day = [p for p in roster if p != drop] + [add], _swap_day(ctx, add, drop)
-    if drop is None or day <= ctx.s.current_period:
+def _swap(ctx: AnalysisContext, roster: list[str], add: str, drop: str | None, to_ir: str | None = None) -> SeasonRoster:
+    """The roster after adding ``add`` for ``drop``, who plays until the day they change places, or for nobody. ``to_ir`` is
+    who has to go to IR first then."""
+    new, day = [p for p in roster if p != drop] + [add], _swap_day(ctx, add, drop or to_ir)
+    if day <= ctx.s.current_period:
         return SeasonRoster(new)
-    return SeasonRoster(new + [drop], {drop: day}, {add: day})
+    going = [drop] if drop is not None else []
+    return SeasonRoster(new + going, dict.fromkeys(going, day), {add: day})
 
 
 def _room(ctx: AnalysisContext, team_id: int, roster: list[str]) -> tuple[bool, str | None]:
@@ -179,12 +182,12 @@ def add_drop_moves(ctx: AnalysisContext, team_id: int, base: WindowResult, limit
     for fa in fas[:TOP_FREE_AGENTS]:
         best = None
         for drop in droppable:
-            after = _swap(ctx, roster, fa, drop)
+            after = _swap(ctx, roster, fa, drop, to_ir)
             window = season_window(ctx, team_id, after)
             delta = output(window) - base_output
             if best is None or delta > best[0]:
                 best = (delta, drop, after, _also(ctx, team_id, base, window))
-        if not best or best[0] <= 0:
+        if not best or best[0] <= NOTHING:
             continue
         delta, drop, after, also = best
         fa_pr, dr_pr = ctx.proj[fa], ctx.proj[drop] if drop else None
@@ -283,7 +286,10 @@ def streaming_moves(ctx: AnalysisContext, team_id: int, limit: int = 6, mp: int 
         takes = {p: p for p in [p for p in cost if cost[p] == 0] or sorted(cost, key=cost.get)[:1]}
     if not takes:
         return out
-    places = sorted(takes, key=lambda p: base_window.points.get(p, 0.0))[:STREAM_DROPS]
+    places = sorted(takes, key=lambda p: base_window.points.get(p, 0.0))
+    # A player whose game has started makes room only from tomorrow, so the first one who can still go today is always tried.
+    today = [p for p in places if p is None or not ctx.started(p)][:1]
+    places = list(dict.fromkeys(places[:STREAM_DROPS] + today))
     counted = set(base.joins) - set(base.spare)
     fas = [p.id for p in ctx.s.free_agents() if p.id in ctx.proj and not ctx.back_by(p.id) and p.id not in counted]
     fas = sorted(fas, key=lambda pid: -value_left(pid))[:STREAMERS]
@@ -292,7 +298,7 @@ def streaming_moves(ctx: AnalysisContext, team_id: int, limit: int = 6, mp: int 
         if place in base.joins:
             joins = {p: d for p, d in base.joins.items() if p != place} | {fa: base.joins[place]}
             return SeasonRoster([p for p in base.roster if p not in (place, fa)] + [fa], base.leaves, joins)
-        swap = _swap(ctx, [p for p in base.roster if p != fa], fa, place)
+        swap = _swap(ctx, [p for p in base.roster if p != fa], fa, place, to_ir)
         return SeasonRoster(swap.roster, base.leaves | swap.leaves, {p: d for p, d in base.joins.items() if p != fa} | swap.joins)
 
     def described(w: WindowResult) -> dict:
@@ -309,9 +315,9 @@ def streaming_moves(ctx: AnalysisContext, team_id: int, limit: int = 6, mp: int 
             w = window(team_id, with_pickup(fa, place))
             options.append((described(w), takes[place], _also(ctx, team_id, base_window, w, until=days[-1])))
         gain, drop, also = max(options, key=lambda o: score(o[0]))
-        if score(gain) > 0:
-            first = _swap_day(ctx, fa, drop)
+        if score(gain) > NOTHING:
             stash = to_ir if drop is None else None
+            first = _swap_day(ctx, fa, drop or stash)
             moves.append({"add": fa, "add_name": ctx.proj[fa].name, "drop": drop,
                           "drop_name": ctx.proj[drop].name if drop else None,
                           "to_ir": stash, "to_ir_name": ctx.proj[stash].name if stash else None, "also": also,
@@ -319,22 +325,25 @@ def streaming_moves(ctx: AnalysisContext, team_id: int, limit: int = 6, mp: int 
                           "ros_cost": _season_cost(ctx, drop), "on_waivers": ctx.s.players[fa].on_waivers})
     moves.sort(key=lambda x: -score(x))
     out["moves"] = moves[:limit]
-    best = _stream_plan(ctx, team_id, roster, places[0], fas, days, left if left is not None else len(days)) if (
-        plan and cur == now) else None
-    if best:
-        if best["steps"][0]["drop"] is None and to_ir:  # the open spot is one an injured player makes by going on IR
-            best["steps"][0] |= {"to_ir": to_ir, "to_ir_name": ctx.proj[to_ir].name}
-        gain = described(window(team_id, SeasonRoster(best["roster"], best["leaves"], best["joins"])))
-        if score(gain) > (score(moves[0]) if moves else 0.0):
-            out["plan"] = {"steps": best["steps"], "adds": len(best["steps"]), **gain, "ros_cost": _season_cost(ctx, places[0])}
+    plans = []
+    for spot in dict.fromkeys(places[:1] + today) if plan and cur == now else ():
+        best = _stream_plan(ctx, team_id, roster, spot, fas, days, left if left is not None else len(days), to_ir)
+        if best:
+            plans.append((described(window(team_id, SeasonRoster(best["roster"], best["leaves"], best["joins"]))), spot, best["steps"]))
+    if plans:
+        gain, spot, steps = max(plans, key=lambda p: score(p[0]))
+        if steps[0]["drop"] is None and to_ir:  # the open spot is one an injured player makes by going on IR
+            steps[0] |= {"to_ir": to_ir, "to_ir_name": ctx.proj[to_ir].name}
+        if score(gain) > (score(moves[0]) if moves else NOTHING):
+            out["plan"] = {"steps": steps, "adds": len(steps), **gain, "ros_cost": _season_cost(ctx, spot)}
     return out
 
 
 def _stream_plan(ctx: AnalysisContext, team_id: int, roster: list[str], spot: str | None, fas: list[str],
-                 days: list[int], adds: int) -> dict | None:
+                 days: list[int], adds: int, to_ir: str | None = None) -> dict | None:
     """Who to hold in one roster spot on each day left, for at most ``adds`` pickups: the most the lineup can get
-    out of it. ``spot`` is the player holding it now (None for an open one). Found day by day over (who holds the
-    spot, adds made), with what each would add to that day's lineup."""
+    out of it. ``spot`` is the player holding it now (None for an open one, which ``to_ir`` may have to go to IR for).
+    Found day by day over (who holds the spot, adds made), with what each would add to that day's lineup."""
     rest = [p for p in roster if p != spot]
 
     def lineup_value(players: list[str], d: int) -> float:
@@ -357,7 +366,7 @@ def _stream_plan(ctx: AnalysisContext, team_id: int, roster: list[str], spot: st
                 continue
             seen = {p for _, p in moves}  # a player dropped goes on waivers: no taking him back this week
             for f in fas:
-                if f == holder or f in seen or _swap_day(ctx, f, holder) > d or not gain[f][d]:
+                if f == holder or f in seen or _swap_day(ctx, f, holder or to_ir) > d or not gain[f][d]:
                     continue
                 key, new = (f, n + 1), (value - price, (*moves, (d, f)))
                 if key not in step or new[0] > step[key][0]:

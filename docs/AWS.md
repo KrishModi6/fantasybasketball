@@ -75,9 +75,9 @@ versions appear only when the data really changed.
 | None | $0 | CloudTrail event history still records bucket setting changes for 90 days at no cost. |
 
 **Cost budget** (created 2026-10-30): `courtside-monthly`, $35 a month of real usage since 2026-11-14
-(it was $5, then $25 earlier that day). The daily check spends about $25 a month after Lambda's free
-allowance since that night, so the 50% email arrives most months (around day 21) and the 100% ones
-mean something else is spending. Credits and refunds are excluded, so it doesn't sit at $0. It emails
+(it was $5, then $25 earlier that day). The daily check spends about $55 a month after Lambda's free
+allowance until 2027-02-01, so both emails come from it (around days 11 and 20). From February it
+spends about $25: the 50% email arrives around day 23, and a 100% one means something else is spending. Credits and refunds are excluded, so it doesn't sit at $0. It emails
 the project owner when actual spend passes 50% and 100% and when the month is forecast to pass 100%. Budgets that only alert are free. Created
 through the API, so it may not have counted toward the "set up a budget" $20 credit activity.
 
@@ -258,7 +258,7 @@ trying Claude, run about 20 saved questions through both models and compare the 
 | SageMaker endpoint for xFP | The model is a 1 MB joblib file loaded inside the server. | always on, ≈ $40+/month even at the smallest size |
 | RDS / Aurora | The app uses SQLite at home and Neon when hosted. | db.t4g.micro ≈ $14/month if left running; delete it right after your $20 activity |
 | NAT gateway / VPC | Nothing here runs in a VPC. | ≈ $33/month plus data |
-| Lambda or EC2 to fetch NBA data | stats.nba.com doesn't answer cloud IPs. | — |
+| Lambda or EC2 to fetch NBA data | stats.nba.com doesn't answer cloud IPs. | none |
 | KMS customer-managed key on the bucket | The data is public stats, and SSE-S3 is enough. | $1/month plus requests |
 | Athena / S3 Tables over the shot files | Seven gzipped files that pandas reads in seconds. | per query |
 | AWS WAF on the CloudFront distribution | It would rate-limit one cached static file; the budget alert covers runaway use. | ≈ $6/month |
@@ -310,7 +310,7 @@ The batch is sized to a budget (since 2026-11-14): `BUDGET_GBS` = 75,000 GB-seco
 2026-11-28 (37,500 before that, and 25,000 for the first run, 6:30 PM on 2026-11-14), stepping down to
 `LATER_BUDGET_GBS` = 37,500 from `STEP_DOWN` (2027-02-01, US Eastern) so the credits last, divided by what a
 league costs, `GBS_PER_LEAGUE_WEEK` per finished week (7.3; see Cost), so about 10,300 leagues
-a run after week 1 and about 540 by week 19, never fewer than 32. Each league simulates every
+a run after week 1 and about 270 by week 19 (on the smaller budget), never fewer than 32. Each league simulates every
 matchup with 10,000 draws, as the app does (the study uses 2,000). A pool stops growing at 100,000
 leagues, which only week 1's pool reaches. The report reads the pool one file at a time into columns
 of numbers (`WeeklyRows` in `backtest_sims.py`), so its memory stays small: 11,530 leagues of week 5

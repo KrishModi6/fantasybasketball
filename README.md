@@ -50,12 +50,12 @@ Open http://localhost:8000, create an account (it stays on your computer) and ch
 ## What it does
 
 - **Trades.** Both rosters are replayed day by day for the rest of the season. You get one of seven grades, from strong win to strong loss, with the chance the trade helps, an 80% range, and your playoff and title odds before and after. When it's a close call, it says so. It can also search the league for trades that work for both teams.
-- **Waivers and lineups.** Every pickup is tested against your real lineup, and you see who to start each day. A streamer counts for this week only and never moves your rest-of-season numbers.
+- **Waivers and lineups.** Every pickup is tested against your real lineup, and you see who to start each day. A streamer counts for this week. After that his spot counts as a typical waiver pickup, unless he's better than one, so an ordinary streamer doesn't move your rest-of-season numbers.
 - **Matchups.** This week, played out 10,000 times: your chance to win, the likely score range, and which players swing it.
 - **Rankings.** Every team over the next three weeks and the rest of the season, with projected records and playoff and title odds.
 - **Projections you can open up.** Each one blends ESPN's projection, a simple statistical one and a machine learning model. The preseason projection fades gradually all season as real games come in. When a teammate is hurt, the players around him move, most of all those who share his position.
 - **Luck.** Expected fantasy points compare what a player scored with what his chances were worth, so buy-lows and sell-highs stand out.
-- **An assistant.** Ask in plain English. It's set up to quote only Courtside's own numbers. Your question and those numbers go to OpenAI, which writes the answer.
+- **An assistant.** Ask in plain English. It's set up to quote only Courtside's own numbers. Your question and the league details used to answer it, such as team and manager names, go to OpenAI, which writes the answer.
 - **Your whole league.** Invite codes, a shared trade board, fair or not fair votes, and admin rulings.
 - **Search.** Press `/` or `Ctrl+K` anywhere to jump to a player, team or page.
 

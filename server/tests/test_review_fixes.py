@@ -3,6 +3,7 @@ refreshes that got stuck, the trade evaluator's shared caches, and the desktop e
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time as clock
@@ -13,14 +14,18 @@ from datetime import datetime, time, timedelta, timezone
 import httpx
 import numpy as np
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
+from sqlalchemy.exc import IntegrityError
 
 import fbb.strength as S
 from app.config import get_settings
 from app.db import SessionLocal
-from app.main import app
+from app.main import app, saved_at_once
 from app.orm import Activity, League, LeagueMember, PlayerOverrideRow, Snapshot, User
+from app.routers import leagues as leagues_router
+from app.schemas import EspnConfig, SharedLeague
 from app.security import create_token, encrypt_json
 from app.services import sync
 from app.services.analysis import _counts_from, get_analysis, latest_snapshot_row, pack_snapshot, unpack_snapshot
@@ -641,6 +646,95 @@ def test_a_team_that_isnt_in_the_league_cant_be_claimed(client):
     assert _members(client, league_id, owner) == [None, None]
     assert client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 2}, headers=owner).status_code == 200
     assert _members(client, league_id, owner) == [None, 2]
+
+
+def _with_a_member(client, source: str = "demo") -> tuple[str, dict, dict, str]:
+    """A league with an owner and one member, both without a team: its id, their sign-ins and the member's id."""
+    (owner_id, owner), (member_id, member) = _user("Owner"), _user("Member")
+    league_id = _league(owner_id, source)
+    with SessionLocal() as db:
+        db.add(LeagueMember(league_id=league_id, user_id=member_id, role="member"))
+        db.commit()
+    return league_id, owner, member, member_id
+
+
+def test_the_owner_can_take_a_members_team_away(client):
+    league_id, owner, _, member_id = _with_a_member(client)
+    url = f"/api/leagues/{league_id}/members/{member_id}"
+    for body, team in (({"team_id": 2}, 2), ({"role": "member"}, 2), ({"team_id": None}, None)):  # only "team_id" moves it
+        assert client.patch(url, json=body, headers=owner).status_code == 200
+        assert _members(client, league_id, owner) == [None, team]
+
+
+def test_giving_away_a_team_its_holder_claimed_a_moment_ago(client, monkeypatch):
+    league_id, owner, _, member_id = _with_a_member(client)
+    is_team = leagues_router._is_team
+
+    def meanwhile(*args):  # the owner claims it in another window, after this request has read who has which team
+        with SessionLocal() as db:
+            db.scalar(select(LeagueMember).where(LeagueMember.league_id == league_id, LeagueMember.role == "owner")).team_id = 2
+            db.commit()
+        return is_team(*args)
+
+    monkeypatch.setattr(leagues_router, "_is_team", meanwhile)
+    r = client.patch(f"/api/leagues/{league_id}/members/{member_id}", json={"team_id": 2}, headers=owner)
+    assert r.status_code == 200 and _members(client, league_id, owner) == [None, 2]
+
+
+def test_a_league_code_doesnt_give_out_a_team_somebody_has(client):
+    league_id, owner, member, _ = _with_a_member(client, "espn")
+    code = leagues_router._pack_code(SharedLeague(source="espn", name="Test", season=2027, espn=EspnConfig(league_id="1"),
+                                                  team_id=2))
+    assert client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 2}, headers=owner).status_code == 200
+    r = client.post("/api/join-code", json={"code": code}, headers=member)
+    assert r.status_code == 201 and r.json()["id"] == league_id  # they're in it already, so it only opens
+    assert _members(client, league_id, owner) == [2, None]
+
+
+def test_a_refresh_and_a_claim_cant_both_give_out_a_team(client, monkeypatch):
+    """Matching the ESPN login to its team is a claim like any other."""
+    snap = make_snapshot()
+    snap.teams[1].owner_ids = ["{ABCDEF12}"]
+
+    def matched(league_id: str, before_saving=lambda: None) -> None:
+        with SessionLocal() as db:
+            lg = db.get(League, league_id)
+            lg.connector_config = encrypt_json({"league_id": "1", "espn_s2": "x", "swid": "{ABCDEF12}"})
+            db.commit()
+            sync.claim_own_team(db, lg, snap)
+            before_saving()
+            db.commit()
+
+    league_id, owner, member, _ = _with_a_member(client, "espn")
+    url = f"/api/leagues/{league_id}/members/me/team"
+    with ThreadPoolExecutor(1) as pool:
+        claims = []
+
+        def claim():
+            claims.append(pool.submit(client.post, url, json={"team_id": 2}, headers=member))
+            clock.sleep(0.3)  # long enough to have looked
+
+        matched(league_id, claim)
+        assert claims[0].result().status_code == 409
+    assert _members(client, league_id, owner) == [2, None]
+
+    league_id, owner, _, _ = _with_a_member(client, "espn")
+    look = sync.claimed_by_another
+
+    def meanwhile(*args):  # the owner picks another team while the refresh is looking
+        client.post(f"/api/leagues/{league_id}/members/me/team", json={"team_id": 3}, headers=owner)
+        return look(*args)
+
+    monkeypatch.setattr(sync, "claimed_by_another", meanwhile)
+    matched(league_id)
+    assert _members(client, league_id, owner) == [3, None]
+
+
+def test_a_clash_doesnt_write_what_was_saved_to_the_log(caplog):
+    said = Exception('duplicate key value violates unique constraint "users_email_key"\nDETAIL:  Key (email)=(me@example.com) exists.')
+    request = Request({"type": "http", "method": "POST", "path": "/api/auth/register", "headers": []})
+    assert asyncio.run(saved_at_once(request, IntegrityError("INSERT", {}, said))).status_code == 409
+    assert "users_email_key" in caplog.text and "me@example.com" not in caplog.text
 
 
 def test_adjusting_a_player_somebody_else_just_adjusted_says_so(client):

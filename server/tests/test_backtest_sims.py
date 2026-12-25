@@ -1,14 +1,19 @@
-"""scripts.backtest_sims: switching settings, and the summary of a season still being played (offline)."""
+"""scripts.backtest_sims, backtest_categories and backtest_rankings: switching settings, the summary of a season still
+being played, and what a team really scored (offline)."""
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 import fbb.context as C
+from fbb.boxscore import stat_vector
 from fbb.lineup import SlotModel
-from fbb.models import LeagueSettings
+from fbb.models import LeagueSettings, ScoringSettings
+from scripts import backtest_categories as K
+from scripts import backtest_rankings as R
 from scripts import backtest_sims as B
 
 
@@ -124,3 +129,104 @@ def test_a_player_back_from_ir_takes_the_place_of_the_least_valuable():
     team = {str(v): {} for v in range(20, 32)} | {"5": {1: 8.0, 3: 8.0}, "60": {2: 40.0}}
     assert _real(team, {"60"}, days=(1, 2, 3)) == (48.0, 2)
     assert _real({**team, "60": {}}, {"60"}, days=(1, 2, 3)) == (16.0, 2)
+
+
+# -- category leagues (scripts.backtest_categories) ---------------------------------------------------------
+
+def _category_season(weeks: int = 6, players: int = 100) -> dict:
+    """A small season as prepare() writes it: four-day weeks, eight NBA teams that play every other day, and box
+    scores drawn around what each player is projected for."""
+    rng = B.np.random.default_rng(5)
+    teams, positions = [f"T{i}" for i in range(8)], ["PG", "SG", "SF", "PF", "C"]
+    games = {str(d): teams[:4] if d % 2 else teams[4:] for d in range(1, 4 * weeks + 1)}
+    typical = {"FGM": 7, "FGA": 15, "3PM": 2, "3PA": 5, "FTM": 3, "FTA": 4, "OREB": 1.5, "DREB": 4.5, "AST": 4,
+               "STL": 1, "BLK": 0.7, "TO": 2, "PF": 2}
+
+    def box(s: dict) -> dict:
+        return {**s, "PTS": 2 * s["FGM"] + s["3PM"] + s["FTM"], "REB": s["OREB"] + s["DREB"]}
+
+    fp = ScoringSettings().fantasy_points
+    out = {"season": 2026, "weeks": weeks - 2, "dates": {d: str(date(2025, 10, 5) + timedelta(int(d))) for d in games},
+           "games": games, "matchup_periods": {str(w): list(range(4 * w - 3, 4 * w + 1)) for w in range(1, weeks + 1)},
+           "absences": [], "players": {}, "actual": {}, "box": {}, "proj": {str(w): {} for w in range(1, weeks + 1)}}
+    for i in range(players):
+        pid, team, level = str(i), teams[i % 8], 1.4 - i / players
+        mean = box({k: v * level for k, v in typical.items()})
+        played = {}
+        for d in (d for d, playing in games.items() if team in playing):
+            made = {k: int(rng.binomial(int(rng.poisson(typical[a] * level)), typical[k] / typical[a]))
+                    for k, a in (("FGM", "FGA"), ("FTM", "FTA"))}
+            real = {k: float(rng.poisson(v * level)) for k, v in typical.items()} | made
+            played[d] = box({**real, "FGA": made["FGM"] + real["FGA"], "FTA": made["FTM"] + 1.0})
+        out["players"][pid] = {"name": f"P{i}", "positions": [positions[i % 5]]}
+        out["actual"][pid] = {d: fp(s) for d, s in played.items()}
+        out["box"][pid] = {d: [float(x) for x in stat_vector(s)] for d, s in played.items()}
+        for week in out["proj"].values():
+            week[pid] = {"team": team, "status": "ACTIVE", "mpg": 34 * level / 1.4, "availability": 0.95,
+                         "fp_pg": fp(mean), "fp_sd": 10.0, "per_game": mean, "gp": 30}
+    return out
+
+
+def test_a_category_season_adds_up(monkeypatch):
+    for name, value in {"TEAMS": 6, "REG_WEEKS": 4, "CHECKPOINTS": (1, 4), "N_SEASON_SIMS": 400}.items():
+        monkeypatch.setattr(B, name, value)
+    out, = K.run_league(B.Season(_category_season()), 0)
+    weekly, odds = out["weekly"], out["odds"]
+    assert len(weekly) == 4 * 15 and sum("sim" in r for r in weekly) == 4 * 3
+    for r in weekly:
+        margin = sum(2 * y - 1 for y in r["cat_y"])
+        assert r["y"] == (1.0 if margin > 0 else 0.0 if margin < 0 else 0.5)
+        assert 0 <= r["p"] <= 1 and all(0 <= p <= 1 for p in r["cat_p"]) and abs(r["p"] - r.get("sim", r["p"])) < 0.06
+    # Three games a week for four weeks: a win each in one kind of league, nine categories each in the other.
+    for kind, a_game in (("most", 1), ("each", 9)):
+        for mp in (1, 4):
+            rows = [r for r in odds if r["kind"] == kind and r["mp"] == mp]
+            assert len(rows) == 6 and sum(r["real_wins"] for r in rows) == sum(r["wins"] for r in rows) == pytest.approx(12 * a_game)
+            assert sum(r["made"] for r in rows) == sum(r["playoff"] for r in rows) == pytest.approx(4)
+            assert sum(r["won"] for r in rows) == sum(r["title"] for r in rows) == pytest.approx(1)
+            assert all(r["made"] for r in rows if r["won"])
+    assert [r["mp"] for r in out["ranks"]] == [2] * 6  # ranked once there's a result and while three weeks are left
+    K.report([out])
+
+
+def test_teams_are_ranked_from_the_scores_so_far(monkeypatch):
+    for name, value in {"TEAMS": 6, "REG_WEEKS": 5}.items():
+        monkeypatch.setattr(B, name, value)
+    seen = []
+    monkeypatch.setattr(R, "ranked", lambda ctx, records, ranked=R.ranked: seen.append(ctx.s) or ranked(ctx, records))
+    out, = R.run_league(B.Season(_category_season(7)), 0)
+    assert len(out["weekly"]) == 5 * 15 and [r["mp"] for r in out["ranks"]] == [2] * 6 + [3] * 6
+    for snap in seen:  # every week played has its real scores, and no week ahead gives anything away
+        for m in snap.matchups:
+            assert (m.home_score > 0 and m.away_score > 0) == (m.winner != "UNDECIDED") == (m.matchup_period < snap.current_matchup_period)
+            if m.winner != "UNDECIDED":
+                assert (m.home_score > m.away_score) == (m.winner == "HOME")
+    assert sum(r["record"] for r in out["ranks"][:6]) == 3 and 0 <= R.in_order(out, "next", 3) <= 1
+    R.report([out])
+
+
+def test_the_rankings_are_scored_on_the_weeks_ahead():
+    # 1 beats everybody up to week 4 and loses to everybody after. 2 beats 3 throughout.
+    def league(last: int) -> dict:
+        weekly = [{"mp": mp, "a": a, "b": b, "y": 1.0 if a == 2 or mp <= 4 else 0.0}
+                  for mp in range(1, last + 1) for a, b in ((1, 2), (1, 3), (2, 3))]
+        return {"weekly": weekly, "ranks": [{"mp": 2, "team": t, "next": soon, "rest": rest}
+                                            for t, soon, rest in ((1, 0.9, 0.2), (2, 0.5, 0.8), (3, 0.1, 0.5))]}
+
+    assert R.in_order(league(12), "next", 3) == R.in_order(league(12), "rest", 19) == 1.0
+    assert R.in_order(league(12), "next", 19) == R.in_order(league(12), "rest", 3) == pytest.approx(1 / 3)
+    assert R.in_order(league(10), "next", 19) == 0.5  # 1 and 3 end level by week 10, so that pair doesn't count
+
+
+def test_ties_for_the_playoffs_go_by_the_games_between_those_teams_then_points():
+    records = {1: (5, 3, 0), 2: (5, 3, 0), 3: (6, 2, 0), 4: (3, 3, 2), 5: (4, 4, 0), 6: (0, 8, 0)}
+    points = {1: 10.0, 2: 90.0, 3: 5.0, 4: 40.0, 5: 60.0, 6: 99.0}
+    beat = B.np.zeros((7, 7))
+    beat[1, 2], beat[4, 5], beat[5, 4] = 2, 1, 1  # 1 won both against 2; 4 and 5 split theirs
+    assert K.seeds(records, beat, points) == [3, 1, 2, 5]
+    assert K.seeds(records, None, points) == [3, 2, 1, 5]  # every category is a game: only points are left
+
+
+def test_a_tied_week_counts_as_half():
+    s = K.scores([0.7, 0.7], [1.0, 0.5])
+    assert s["brier"] == pytest.approx((0.3 ** 2 + 0.2 ** 2) / 2) and s["right"] == 1.0

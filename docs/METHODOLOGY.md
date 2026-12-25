@@ -22,13 +22,13 @@ context.py          a player on a day: chance he plays × form (first games, ret
         ▼
 context.project_window       a roster's best daily lineups ─► a week's mean and spread
         │
-        ├─ as rostered ─► this week: Team page, lineup, streaming (improve.py), this week's matchup (matchup_sim.py)
+        ├─ as rostered ─► Team page, lineup, add/drop and streaming (improve.py), this week's matchup (matchup_sim.py)
         ▼
 rosters.py          the rest of the season: streamers and open spots count as a typical pickup
         │
         ├─► strength.py      win odds, power rankings, playoff and title odds ─► Rankings, Overview, Matchups list
         ├─► matchup_sim.py   a later week's matchup ─► Matchups
-        ├─► improve.py       what an add is worth from next week on ─► Team page (Improve)
+        ├─► improve.py       what dropping a player costs, a later week's pickups ─► Team page (Improve), Matchups
         └─► trades.py        each side's change, its spread (uncertainty.py), the verdict ─► Trades
 ```
 
@@ -559,7 +559,7 @@ Using them would leak in-season information into training and flatter ESPN, so t
 3. **Depth.** When a starter sits, the best playing bench player fills the expected vacancy, so depth has value.
 4. **Roster limits and pickups.** A team holds its active slots plus one IR slot per injured player it can put there (OUT or IR, or already in its IR slot), and only while he's out. Once an IR player is back, a full team is a player over the limit, and its lowest-value player from then on goes. Nobody knows the day, so he goes by chance: on each day he counts for the chance that there's still room for him, which is the chance that the injured player isn't back yet (§1.5.4) or, from the next matchup on, that somebody else is hurt by then and has taken the IR slot. With more injured players than IR slots, each slot goes to whoever it gains the most: a long absence of a player worth having back. The others hold a roster spot like anyone else. Without this, the returning player and everyone else played the rest of the season: a phantom extra player worth 35–50 points a week. A pickup plays from the day his waiver claim clears (ESPN's processing date, else the league's waiver period) and never in a game that has already tipped off. The player dropped for a waiver claim plays until it clears.
 
-   **A game that has started stays where it is.** ESPN locks a player when his game tips off. The rest of that game belongs to the team and the lineup slot it started in, whatever a trade, a pickup or the roster limit does next, and a pickup for somebody who is playing tonight starts tomorrow. So a trade checked during a night's games neither gains nor loses part of tonight.
+   **A game that has started stays where it is.** ESPN locks a player when his game tips off. The rest of that game belongs to the team and the lineup slot it started in, whatever a trade, a pickup or the roster limit does next, and a pickup for somebody whose game has started begins tomorrow, whether he'd be dropped or moved to IR. A trade moves everyone in it at once, so when one of its players has started, or one a team has to drop for it, the whole trade counts from tomorrow. So a trade checked during a night's games neither gains nor loses part of a game that's already on, and neither team gets both players' games that night.
 5. **Streamers stay out of the rest of the season** (`fbb/rosters.py`). A streamed player is on the team for a few games, so projecting him through April would move the team's rest-of-season numbers with every pickup. A player counts for the current matchup, whoever he is. From the next matchup on, one who projects below a typical pickup at his position counts as that pickup, and so does an open spot. One who won't be back this season and has no IR slot counts as the pickup, whatever his position.
 
    **An open IR slot has a use too.** Of the healthy players worth a roster spot at the start of a week in 2023‑24 to 2025‑26, 11% were listed out a week later, 15% two weeks, 18% four and 23% twelve weeks later (77,044 pairs of weeks). So on a 13-man roster somebody is out four times in five a week from now, and nine in ten from the third week on, and he makes room for one more player. An open IR slot therefore counts as a typical pickup who plays only while somebody on the team is out. An injured player who sits in the slot takes that away. If he's worth more than the pickup he counts as himself, otherwise the slot counts as the pickup. Before this, a player who was out for months looked free to hold.
@@ -671,15 +671,36 @@ Each change, tested alone and in combination:
 | Projected vs real score | −0.9% | −0.8% | |
 | Playoff-odds Brier score | 0.147 | 0.141 | 14 of 18 |
 | Title-odds Brier score | 0.077 | 0.075 | 12 of 18 |
+| Team pairs ranked in the right order, next 3 weeks | 69.9% | 70.1% | 11 of 18 |
+| Team pairs ranked in the right order, rest of season | 67.7% | **69.9%** | 15 of 18 |
 
-The gains in projected scores (−4.6 points a week, 95% interval −6.6 to −2.7) and in weekly win odds (log loss −0.008, −0.015 to −0.001) hold up. Those in playoff and title odds are within noise (playoff Brier −0.006, −0.011 to +0.000). The odds gain less than the scores do because most of what decides a week is luck no projection can see. The intervals treat the leagues as separate, but a season's leagues share the same real games, so they're somewhat too narrow.
+The gains in projected scores (−4.6 points a week, 95% interval −6.6 to −2.7) and in weekly win odds (log loss −0.008, −0.015 to −0.001) hold up. So does the one in the rest-of-season ranking (`scripts/backtest_rankings.py`: +2.3 points, +0.9 to +3.6). Those in the next-3-weeks ranking and in playoff and title odds are within noise (playoff Brier −0.006, −0.011 to +0.000). The odds gain less than the scores do because most of what decides a week is luck no projection can see. The intervals treat the leagues as separate, but a season's leagues share the same real games, so they're somewhat too narrow.
 
-The same check runs twice a day on this season's finished weeks (`scripts/daily_sims.py`, docs/AWS.md §4).
+**Category leagues.** `scripts/backtest_categories.py` asks the same questions of the same 18 leagues with every week decided by nine categories: the odds between every two teams each week, and playoff and title odds at seven points of the season, with the standings kept both ways ESPN offers. Both versions get the same rosters and opponents, and the real box scores decide:
+
+| | 7.2.2 | 7.4 | Better in |
+|---|---|---|---|
+| Weekly win odds, log loss (15,390 pairs of teams) | 0.621 | **0.601** | 18 of 18 leagues |
+| Calibration slope of those | 0.66 | **0.96** | |
+| Simulated matchups, log loss (1,710) | 0.623 | **0.614** | 16 of 18 |
+| Quick odds against the simulator, average gap | 4.1 points | **1.0** | |
+| Playoff-odds Brier score, one win a week | 0.147 | **0.137** | 9 of 18 |
+| Playoff-odds Brier score, every category counts | 0.152 | **0.131** | 10 of 18 |
+| Title-odds Brier score, one win a week | 0.082 | 0.079 | 10 of 18 |
+| Title-odds Brier score, every category counts | 0.092 | 0.084 | 13 of 18 |
+
+The weekly gain holds up (log loss −0.021, 95% interval −0.026 to −0.016). Teams given 70 to 80% won 74% of the time, and those given over 90% won 92%. About a fifth of the gain (−0.004) comes from drawing the categories together. Treated as separate bets, as 7.2.2 did, the same projections give odds that are too sure (slope 0.79). The playoff gains are barely outside the noise, since they come from half the leagues, and the title gains are within it. The odds for week 1 are too careful (slope 1.36). Steals and the two percentages are the hardest categories to call (Brier 0.21 to 0.22, where a coin flip is 0.25), rebounds and assists the easiest (0.16).
+
+The power rankings (§3 step 8) put 67.9% of team pairs in the right order for the next three weeks, and the rest-of-season ranking 68.4% for the rest of the way. 7.2.2 managed 67.2% on both, and the win-loss record alone 59.7% and 60.9%.
+
+With eight categories, no turnovers, a week can end 4 to 4. The simulator called 14.6% of matchups ties and 13.8% were. Teams given 70 to 80% won 75%, a tie counting as half.
+
+The same check runs twice a day on this season's finished weeks (`scripts/daily_sims.py`, docs/AWS.md §4), for points leagues.
 
 ## 5. Improvement suggestions
 
-- **Add/drop.** The top 30 free agents by rest-of-season value, leaving out anyone expected to miss 6 or more games, are each simulated in place of each of your 4 lowest-value players, or in an open spot with nobody dropped. When an injured player could go to an empty IR slot, the advice says to move him there first. The player already in your IR slot is never the drop: that frees only the IR slot, which a healthy pickup can't take. Gains are lineup-adjusted, per week, this week and rest of season; in a category league they are categories won a week.
-- **Streaming.** For one matchup, how much each healthy free agent raises your chance of winning it (or your points, on a bye), with the adds you have left counted. The player who makes room is one the rest of the season doesn't need, if you have one: `ros_cost` is what dropping him costs beyond a typical pickup, usually nothing. In a later matchup an open or streamed spot already counts as a typical pickup (§3 step 5), so a pickup there shows what he adds over that one. For the current matchup, a **plan for one spot** goes day by day: who to hold when, for the adds left, found by dynamic programming over (who holds the spot, adds made). A player on waivers counts only the games after his claim clears.
+- **Add/drop.** The top 30 free agents by rest-of-season value, leaving out anyone expected to miss 6 or more games, are each simulated in place of each of your 4 lowest-value players, or in an open spot with nobody dropped. When an injured player could go to an empty IR slot, the advice says to move him there first. The player already in your IR slot is never the drop: that frees only the IR slot, which a healthy pickup can't take. Gains are lineup-adjusted, per week, this week and rest of season. In a category league the weekly and rest-of-season gains are categories won, and this week's is in fantasy points.
+- **Streaming.** For one matchup, how much each healthy free agent raises your chance of winning it (or your points, on a bye), with the adds you have left counted. The player who makes room is one the rest of the season doesn't need, if you have one: `ros_cost` is what dropping him costs beyond a typical pickup, usually nothing. Of those, the three with the least left to score this week are tried, and always the first whose game hasn't started, since he's the only kind who can go tonight. In a later matchup an open or streamed spot already counts as a typical pickup (§3 step 5), so a pickup there shows what he adds over that one. For the current matchup, a **plan for one spot** goes day by day: who to hold when, for the adds left, found by dynamic programming over (who holds the spot, adds made). A player on waivers counts only the games after his claim clears.
 - **Weak spots**, ranked by points at stake:
   - unfilled starting slots vs league average
   - bench overflow, which suggests consolidation trades
@@ -698,7 +719,7 @@ The same check runs twice a day on this season's finished weeks (`scripts/daily_
   - **How sure it is** (`fbb/uncertainty.py`). What can go wrong is how the players who change hands turn out, so the change *D* is Normal around its projection with variance `0.11 × Σ P² + Σ S × sd²` over the players who join or leave: *P* what each is projected to add to the lineup, *S* his starts and *sd* his game-to-game spread. The first part is how far a player's level and health can end up from the projection, the second the luck of single games. That gives the chance the trade helps and an 80% range.
   - **The verdict, for each side on its own.** By the chance it helps: *slight advantage* from 60%, *moderate win* from 70%, *strong win* from 85%, and the same for losses. It is a **fair trade** when the chance is closer to even than that, or when the change is under 1% of rest-of-season points (a tenth of a category a week), however sure it is. Each comes with its reason, advantages, disadvantages and risks.
   - Partner acceptance likelihood is a logistic curve in their % change, on the worse for them of Courtside's projection and the season numbers they see (below).
-- **Does it hold up?** `scripts/backtest_trades.py` makes random and value-matched trades in synthetic leagues at different points of 2023‑24 to 2025‑26, then plays both rosters out on real games. 45 leagues, none used to set the numbers above:
+- **Does it hold up?** `scripts/backtest_trades.py` makes random and value-matched trades in synthetic leagues at different points of 2023‑24 to 2025‑26, then plays both rosters out on real games. 45 leagues (27 points and 18 nine-category), none used to set the numbers above:
 
   | Verdict | Points: sides | Helped | Categories: sides | Helped |
   |---|---|---|---|---|
@@ -711,6 +732,8 @@ The same check runs twice a day on this season's finished weeks (`scripts/daily_
   | Strong loss | 410 | 14% | 168 | 14% |
 
   The stated chance is calibrated (slope 1.01 in points leagues, 1.08 in categories, 1 being perfect; Brier 0.205 and 0.208, 0.25 being a coin flip): in points leagues "over 90%" came true 92% of the time. In category leagues it came true 86% of the time, on only 42 sides. 80% ranges held 85% and 87% of real changes. Real gains came to about nine tenths of the projected ones, and the correlation between the two is 0.55: a trade verdict is a lean, not a forecast.
+
+  The grades hold with eight categories too (no turnovers; 18 leagues, 5,430 sides). Strong wins helped 93% of the time, moderate wins 80%, slight advantages 69%, fair trades 51%, slight disadvantages 32%, moderate losses 20% and strong losses 10%.
 
   Trades for or away from an injured player come out about right too. Where one player expected to miss 8 to 20 games changed hands (505 trades), he turned out worth 6 points a week more than projected, which is within noise (95% interval −2 to +14).
 - **Finder.**
@@ -771,9 +794,9 @@ The **NBA games** panel on Overview shows the game predictor's picks. The predic
 - A player's projected game-to-game spread includes his level drifting from week to week, and early in a season his last season's closing games, so it overstates the spread within a week: in the weekly projections, real within-week variance was 0.68 of the projected one in week 1, 0.76 in weeks 2–3 and 0.87 after. His level, meanwhile, moves more than the 10% week swing: about 21% in week 1 and 15% later. The week-level swings were fitted to the team totals, which balance the two.
 - The rookie dip (§1.5.2) is measured on three rookie classes, and only 9 rookies played 28+ minutes in their first 5 games. Before his first game every rookie gets the full dip, which projects rookies who go on to big roles low in week 1. Rookies who outplayed a small projection early (22–28 minutes) are still projected about 8% above their next games. The second-year dip is measured on 193 player-seasons, and it costs the season-end pool's second-year players in week 1 (0.88 of what they scored). Second-year players projected under 15 minutes are still projected at 0.86 of their rest of season.
 - Player games are independent apart from the week-level swings of §3 step 6 and, in the simulator, each player's role shock and return from injury. Shared pace and blowouts aren't modeled.
-- Category matchup odds, rankings and trade verdicts are tested in synthetic 9-category leagues (trades above). Playoff and title odds in category leagues haven't been scored against real seasons.
-- **Roto and total-points leagues** aren't modeled as such: the app reads them, projects players and lineups, and says so in League settings. Head-to-head odds and rankings mean little there.
-- Scoring settings ESPN has that Courtside can't project (such as technical fouls or quarter stats) are listed in League settings and left out of the numbers. Minutes count in projections but not in the simulator.
+- The category tests (§4, §6) use leagues whose managers draft and pick up by expected fantasy points, not with categories in mind.
+- **Roto and total-points leagues** aren't modeled as such: the app reads them, projects players and lineups, and says so on the League tab. Head-to-head odds and rankings mean little there.
+- Scoring settings ESPN has that Courtside can't project (such as technical fouls or quarter stats) are listed on the League tab and left out of the numbers. Minutes count in projections but not in the simulator.
 - Weekly-lineup leagues are projected as if lineups could change daily.
 - The return curve (§1.5.4) is fitted on archived injury reports from January 2024 on. The team and trade backtests have no reports to read: there, a player who has missed *k* games in a row comes back as players who had missed *k* did in the other seasons.
 - Who gets hurt later in the season isn't known, so an open IR slot and a full roster go by one league-wide rate (§3 step 5), not by each player's own injury history.

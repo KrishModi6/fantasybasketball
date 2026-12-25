@@ -6,7 +6,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from fbb.connectors.base import ConnectorError, LeagueConnector
 from fbb.connectors.demo import DemoConnector
@@ -206,6 +206,16 @@ def _swid(value: str | None) -> str:
     return (value or "").strip().strip("{}").upper()
 
 
+def claimed_by_another(db, league_id: str, team_id: int, user_id: str) -> LeagueMember | None:
+    """The other member who has the team, if one does. Holds the league's row until the caller commits, so two people
+    claiming a team at the same moment can't both find it free."""
+    db.execute(update(League).where(League.id == league_id).values(name=League.name),
+               execution_options={"synchronize_session": False})
+    return db.scalar(select(LeagueMember).where(LeagueMember.league_id == league_id, LeagueMember.team_id == team_id,
+                                                LeagueMember.user_id != user_id)
+                     .execution_options(populate_existing=True))
+
+
 def claim_own_team(db, league: League, snap: LeagueSnapshot) -> None:
     """Give whoever connected an ESPN league the team ESPN says their login owns, if they have none yet.
 
@@ -223,9 +233,10 @@ def claim_own_team(db, league: League, snap: LeagueSnapshot) -> None:
     if creator is None or creator.team_id is not None:
         return
     team = next((t for t in snap.teams if swid in {_swid(o) for o in t.owner_ids}), None)
-    taken = team is not None and db.scalar(select(LeagueMember).where(LeagueMember.league_id == league.id,
-                                                                     LeagueMember.team_id == team.id))
-    if team is None or taken:
+    if team is None or claimed_by_another(db, league.id, team.id, league.owner_id):
+        return
+    db.refresh(creator)
+    if creator.team_id is not None:  # they picked one themselves in the meantime
         return
     creator.team_id = team.id
     _log(db, league.id, "member", f"{team.name} was matched to the ESPN login that owns it", {"team_id": team.id})
