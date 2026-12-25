@@ -200,15 +200,24 @@ jobs:
         run: |
           Set-MpPreference -MAPSReporting Advanced -PUAProtection Enabled
           Update-MpSignature -ErrorAction Continue
-          function Test-Flagged($path) {
-            & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $path -DisableRemediation | Out-Host
-            $LASTEXITCODE -ne 0
+          function Get-Verdict($path) {
+            $out = & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $path -DisableRemediation | Out-String
+            Write-Host $out
+            if ($out -match "found no threats") { "clean" } elseif ($out -match "found \d+ threat") { "flagged" } else { "not scanned" }
           }
           $eicar = "$env:RUNNER_TEMP\eicar.txt"
           Set-Content $eicar -NoNewline ('X5O!P%@AP[4\PZX54(P^)7CC)7}$' + 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
-          if (-not (Test-Flagged $eicar)) { throw "Defender passed the test file, so its scans can't be trusted here." }
+          # New definitions restart Defender, so give it a few minutes to come back.
+          foreach ($try in 1..10) {
+            $verdict = Get-Verdict $eicar
+            if ($verdict -eq "flagged") { break }
+            Start-Service WinDefend -ErrorAction Continue
+            Start-Sleep 20
+          }
+          if ($verdict -ne "flagged") { throw "Defender's scans can't be trusted here: the test file came back '$verdict'." }
           foreach ($path in (Get-Item desktop\release\Courtside-Setup-*.exe).FullName, "$env:RUNNER_TEMP\Courtside") {
-            if (Test-Flagged $path) { throw "Defender flagged $path, or couldn't scan it (see above)." }
+            $verdict = Get-Verdict $path
+            if ($verdict -ne "clean") { throw "Defender's verdict on ${path}: $verdict (see above)." }
           }
       - uses: actions/upload-artifact@v4
         with:
