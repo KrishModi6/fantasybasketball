@@ -211,7 +211,7 @@ The Worker's D1 counters show no calls so far today, so the figures below use an
 results. That comes to about 20,000 input and 1,200 output tokens per question. Prompt caching would
 cut the input cost, but these figures leave it out to stay conservative.
 
-| Model and route | $/M input | $/M output | Per question | 720 questions/month* | Worst day at the Worker's 6,000-call cap |
+| Model and route | $/M input | $/M output | Per question | 720 questions/month* | Worst day at 6,000 calls (the Worker's cap then; 1,500 since 7.4.2) |
 |---|---|---|---|---|---|
 | GPT-6 Luna, OpenAI direct (**today**) | 0.10 | 0.50 | $0.0026 | $1.90 | ~$5 |
 | GPT-6 Luna on Bedrock (`us.` profile) | 0.11 | 0.55 | $0.0029 | $2.10 | ~$6 |
@@ -404,8 +404,8 @@ Feb 1 and about $30 on 2027-03-31. Check the balance against that pace now and t
 `daily_sims.py` and redeploy `courtside-daily-prep`. `GBS_PER_LEAGUE_WEEK` comes from two
 2-league canaries on 2026-11-14 in
 week 3, at 10,000 draws: 13.6 s billed cold and 12.4 s warm at 2.94 GB, so 6.7 and 6.1 GB-seconds a
-league-week (the first estimate, 9.5, would have spent about $14 a month). It was 6.5 until 7.4, whose
-engine takes 9 to 16% longer a league on a PC: 7.3 is that estimate, to check once 7.4 runs there. If a run's REPORT lines in
+league-week (the first estimate, 9.5, would have spent about $14 a month). It was 6.5 until 7.4. 7.3
+was an estimate for 7.4's engine, and its first 64 leagues on AWS (2026-12-25, week 9) took 7.5, so it stays. If a run's REPORT lines in
 `/aws/lambda/courtside-sims` add up to much more or less than `BUDGET_GBS`, change it and
 redeploy `courtside-daily-prep`. To spend less,
 lower `BUDGET_GBS`; to stop the growth, set it to 0 (each run then adds 32 leagues). `courtside-daily-prep` adds 40 s to a few minutes at 1 GB a morning plus

@@ -125,7 +125,7 @@ function SyncStatus({ league }: { league: League }) {
   const label = syncLabel(s, league.sync.last_synced_at, retryAt, now);
   const title = s === "error"
     ? `${league.sync.error ?? "The last refresh didn't finish."} Showing the data from ${relTime(league.sync.last_synced_at)}.`
-    : `Auto-refresh every ${league.sync.interval_hours}h`;
+    : `Auto-refresh every ${league.sync.interval_hours}h, and every few minutes while games are on`;
   return (
     <div className="sync" title={title}>
       <span className={`dot ${s === "running" ? "run" : s === "error" ? (retryAt ? "warn" : "err") : ""}`} aria-hidden="true" />

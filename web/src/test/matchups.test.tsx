@@ -160,6 +160,18 @@ describe("win chance by day", () => {
     expect(screen.getByRole("img", { name: "skibdi bap bap's chance to win through the week" })).toBeInTheDocument();
   });
 
+  it("tells a day Courtside first refreshed after tip-off from one it wasn't open", () => {
+    const data = history();
+    data.days[2] = { ...data.days[2]!, after_tip: point("2026-10-23T00:22:00+00:00", 0.4) };
+    data.days.push({ period: 4, date: "2026-10-23", odds: null, after_tip: null });
+    render(<OddsByDay data={data} aName="Me" bName="Them" />);
+    const opened = screen.getByText("Thu, Oct 22").closest("tr")!;
+    expect(within(opened).getByText(/^After tip-off \(first: .+\)$/)).toBeInTheDocument();
+    expect(within(opened).queryByText("40%")).not.toBeInTheDocument(); // odds during the games aren't "going in"
+    expect(within(screen.getByText("Fri, Oct 23").closest("tr")!).getByText("Not refreshed")).toBeInTheDocument();
+    expect(screen.getByText(/refreshes only while it's open/)).toBeInTheDocument();
+  });
+
   it("ends a finished week with its result", () => {
     render(<OddsByDay data={history({ result: { a_score: 1167, b_score: 1237, winner: "B" } })} aName="Me" bName="Them" />);
     const final = screen.getByText("Final").closest("tr")!;

@@ -3,7 +3,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import worker, { inEastern } from '../src/worker.mjs';
+import worker, { inEastern, networkOf } from '../src/worker.mjs';
 
 const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
 const TOKEN = 'test-client-token-0123456789abcdef';
@@ -113,6 +113,44 @@ test('concurrency and global limits', async () => {
   assert.equal((await ask()).status, 200);
   const spent = await ask(body, { 'x-device-id': '1f8fad5b-d9cb-469f-a165-70867728950e' });
   assert.match((await spent.json()).error, /shared AI budget for today is used up\. It resets at [78]:00 PM Eastern\./);
+});
+
+test('a new device id is not a new allowance: the network has one of its own', async () => {
+  env.NETWORK_DAILY_LIMIT = '2';
+  const from = (ip, n) => ask(body, { 'cf-connecting-ip': ip, 'x-device-id': `${n}f8fad5b-d9cb-469f-a165-70867728950e` });
+  assert.equal((await from('203.0.113.7', 1)).status, 200);
+  assert.equal((await from('203.0.113.7', 2)).status, 200);
+  const r = await from('203.0.113.7', 3);
+  assert.equal(r.status, 429);
+  assert.match((await r.json()).error, /internet connection has used today's 2 AI calls.*own OpenAI key/);
+  assert.equal((await from('203.0.113.8', 3)).status, 200, 'another network is unaffected');
+  assert.equal(sent.length, 3, 'a refused call never reaches OpenAI');
+  const stored = env.DB.raw.prepare('SELECT bucket FROM model_budget').all().map(b => b.bucket).join(' ');
+  assert.doesNotMatch(stored, /203\.0\.113/, 'no address is stored');
+});
+
+test('an IPv6 home counts once, however many addresses it uses', () => {
+  assert.equal(networkOf('2001:db8:1:2:aaaa::1'), networkOf('2001:0db8:0001:0002:bbbb:cccc:dddd:eeee'));
+  assert.equal(networkOf('2001:db8:1:2::1'), networkOf('2001:db8:1:ffff::1'), 'a home can hold many /64s');
+  assert.notEqual(networkOf('2001:db8:1::1'), networkOf('2001:db8:2::1'));
+  assert.equal(networkOf('2001:db8::1'), '2001:db8:0');
+  assert.equal(networkOf('::1'), '0:0:0');
+  assert.equal(networkOf('203.0.113.7'), '203.0.113.7');
+});
+
+test('the monthly budget stops everyone, and refused calls do not use it up', async () => {
+  env.MONTHLY_LIMIT = '2';
+  env.DEVICE_DAILY_LIMIT = '1';
+  const device = n => ({ 'x-device-id': `${n}f8fad5b-d9cb-469f-a165-70867728950e` });
+  assert.equal((await ask(body, device(1))).status, 200);
+  assert.equal((await ask(body, device(1))).status, 429);
+  assert.equal((await ask(body, device(2))).status, 200, 'the refused call did not count');
+  const r = await ask(body, device(3));
+  assert.equal(r.status, 429);
+  assert.match((await r.json()).error, /budget for this month is used up\. It resets on [A-Z][a-z]+ \d+ at [78]:00 PM Eastern\./);
+  const row = env.DB.raw.prepare("SELECT calls, expires_at FROM model_budget WHERE bucket LIKE 'month:%'").get();
+  assert.equal(row.calls, 2);
+  assert.equal(new Date(row.expires_at).getUTCDate(), 1, 'kept until the first of next month');
 });
 
 test('limit messages give the reset time in Eastern, whichever the season', () => {
