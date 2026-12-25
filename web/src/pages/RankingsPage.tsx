@@ -275,7 +275,7 @@ function Explanation({ t, isPoints }: { t: TeamStrength; isPoints: boolean }) {
         </div>
         <div className="stack" style={{ gap: 8 }}>
           <dl className="kv">
-            <dt><Term t="power">{nearLabel(t.near_weeks)}</Term></dt><dd title={powerMix(t, "near")}>{pct(t.power_score)} <span className="faint">{pct(t.near_allplay)} projected</span></dd>
+            <dt><Term t="power">{nearLabel(t.near_weeks)}</Term></dt><dd title={powerMix(t, "near")}>{pct(t.power_score)} {t.near_weeks !== 0 && <span className="faint">{pct(t.near_allplay)} projected</span>}</dd>
             <dt><Term t="power_ros" /></dt><dd title={powerMix(t, "ros")}>{pct(t.ros_score)} <span className="faint">{pct(t.projected_allplay)} projected</span></dd>
             {t.season_weight > 0 && (
               <><dt><Term t="power_so_far" /></dt><dd>{pct(t.season_pct)} <span className="faint">{pct(t.season_weight)} of both</span></dd></>

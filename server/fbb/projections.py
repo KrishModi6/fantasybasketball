@@ -904,7 +904,7 @@ class ProjectionEngine:
             when = f"{_games(sure)} from now" if sure < games_left else "after the season"
             said = f"ESPN's return date is {back:%b} {back.day}, {when}."
         if status in STATUS_GAMES:
-            if status == "SUSPENSION" and ret_p is not None and ret_p >= first and not sure:
+            if status == "SUSPENSION" and ret_p is not None and ret_p >= self.s.current_period and not sure:
                 pr.games_out = 0.0  # a suspension has a set end, and this one's is before his team plays again
                 return f"Suspended until {back:%b} {back.day}, by his team's next game."
             pr.games_out = min(float(sure or STATUS_GAMES[status]), float(games_left))

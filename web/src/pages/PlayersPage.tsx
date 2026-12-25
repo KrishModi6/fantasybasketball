@@ -106,7 +106,7 @@ export default function PlayersPage() {
                 {data.players.map((p) => (
                   <tr key={p.id} className="clickable" onClick={() => openPlayer(p.id)}>
                     <td className="n muted">{p.rank}</td>
-                    <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)}
+                    <td className="wrap-sm"><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)}
                       sub={playerNote(p)} /></td>
                     <td className="hide-sm muted">{p.pro_team}</td>
                     <td className="hide-sm muted">{p.positions.join(", ")}</td>

@@ -1705,10 +1705,42 @@ table.data th button.sort:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-/* Zoomed in, the desktop app's bar shares its width with the window buttons, so its labels go sooner. */
-@media (max-width: 860px) {
+/* The desktop app's bar shares its width with the window buttons, so its labels go sooner. */
+@media (max-width: 1100px) {
   :root[data-platform] .topbar .hide-sm {
     display: none;
+  }
+}
+/* Zoomed in all the way, the version goes too. The app menu still checks for updates. */
+@media (max-width: 500px) {
+  :root[data-platform] .topbar .version-badge {
+    display: none;
+  }
+}
+/* Past that, what the League tab, the tabs and Ctrl+K have as well. */
+@media (max-width: 400px) {
+  :root[data-platform] .topbar :is(.invite-btn, .brand) {
+    display: none;
+  }
+}
+@media (max-width: 300px) {
+  :root[data-platform] .topbar :is([aria-label="Back"], .search:not(.open)) {
+    display: none;
+  }
+  :root[data-platform] .topbar .league-select {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+}
+/* About 500% zoom: room for the menu, the league and the theme only. */
+@media (max-width: 220px) {
+  :root[data-platform] .topbar .sync {
+    display: none;
+  }
+}
+@media (max-width: 350px) {
+  table.data :is(th, td) {
+    padding-inline: 5px;
   }
 }
 @media (max-width: 760px) {
@@ -1717,6 +1749,9 @@ table.data th button.sort:focus-visible {
   }
   .hide-sm {
     display: none !important;
+  }
+  table.data td.wrap-sm {
+    white-space: normal; /* a long name takes two lines instead of pushing the numbers off a phone */
   }
   .kpi .v {
     font-size: 15px;

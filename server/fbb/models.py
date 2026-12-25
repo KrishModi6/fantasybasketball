@@ -29,6 +29,13 @@ class ScoringSettings(BaseModel):
 
     # How a week is decided: one win for the most points or categories, or a win, loss or tie for every category.
     each_category: bool = False
+    # How many categories the league counts, with any Courtside doesn't know. 0: just the ones above.
+    category_count: int = 0
+
+    @property
+    def results_per_week(self) -> int:
+        """Wins, losses and ties a week adds to a team's record."""
+        return max(self.category_count, len(self.categories), 1) if self.each_category else 1
 
     def fantasy_points(self, stats: dict[str, float]) -> float:
         total = 0.0

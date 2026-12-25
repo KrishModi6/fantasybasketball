@@ -22,6 +22,7 @@ from ..deps import Membership, current_user, is_league_admin, membership, owner_
 from ..orm import Activity, Invite, League, LeagueMember, Snapshot, User
 from ..realtime import hub
 from ..schemas import (
+    MAX_CODE,
     ClaimTeam,
     EspnConfig,
     InviteCreate,
@@ -486,7 +487,10 @@ def share_code(body: ShareCodeIn, m: Membership = Depends(owner_membership), db:
         shared.team_count, shared.seed = int(cfg.get("team_count", 10)), int(cfg.get("seed", 7))
     else:
         shared.spec = cfg.get("spec", {})
-    return {"code": _pack_code(shared), "includes_login": bool(cfg.get("espn_s2"))}
+    code = _pack_code(shared)
+    if len(code) > MAX_CODE:  # a whole league exported with its box scores
+        raise HTTPException(400, "This league is too big for a code. Send the file you imported instead.")
+    return {"code": code, "includes_login": bool(cfg.get("espn_s2"))}
 
 
 @router.post("/join-code", status_code=201)
