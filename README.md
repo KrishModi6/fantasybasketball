@@ -1,5 +1,10 @@
 # Courtside
 
+[![Latest version](https://img.shields.io/github/v/release/KrishModi6/fantasybasketball?label=version&color=e8590c)](https://github.com/KrishModi6/fantasybasketball/releases/latest)
+[![Runs on Windows and Mac](https://img.shields.io/badge/runs%20on-Windows%20%7C%20Mac-1c7ed6)](https://github.com/KrishModi6/fantasybasketball/releases/latest)
+[![Build status](https://img.shields.io/github/actions/workflow/status/KrishModi6/fantasybasketball/release.yml?event=push&label=build)](https://github.com/KrishModi6/fantasybasketball/actions/workflows/release.yml)
+[![MIT license](https://img.shields.io/github/license/KrishModi6/fantasybasketball?color=2f9e44)](LICENSE)
+
 **Courtside is a free desktop app for ESPN fantasy basketball managers: it shows whether a trade or pickup really helps your team by playing out the rest of your season with it and without it.**
 
 ![A trade checked in Courtside's demo league: each team's grade, the change per week with its likely range, the chance it helps, the case for and against, and playoff and title odds before and after](docs/images/trade-verdict.png)
@@ -12,7 +17,7 @@ It reads your league's scoring, rosters, schedule and playoff bracket from ESPN,
 
 No account, no ESPN login and no fantasy team needed.
 
-1. **[Download the latest release](https://github.com/KrishModi6/fantasybasketball/releases/latest)** (about 150 MB): the `.exe` for Windows, or the `.zip` for a Mac with an M1 chip or newer.
+1. **[Download the latest release](https://github.com/KrishModi6/fantasybasketball/releases/latest)** (about 180 MB): the `.exe` for Windows, or the `.zip` for a Mac with an M1 chip or newer.
 2. Open it, choose **Demo league**, and press **Create demo league**.
 3. Open **Trades**, choose two teams, tick a player on each and press **Evaluate trade**.
 
