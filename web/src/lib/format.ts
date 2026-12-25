@@ -45,7 +45,7 @@ export const luckNote = (players: { name: string; per_week: number }[]) => {
 };
 /** Which weeks a power score looks at: the next few (what teams are ranked by) or the rest of the season. */
 export type PowerView = "near" | "ros";
-export const nearLabel = (weeks: number | undefined) => (weeks === 1 ? "This week" : `Next ${weeks || 3} weeks`);
+export const nearLabel = (weeks = 3) => (weeks === 0 ? "Season so far" : weeks === 1 ? "This week" : `Next ${weeks} weeks`);
 export const ordinal = (n: number) => {
   const tail = n % 100 >= 10 && n % 100 <= 20 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
   return `${n}${tail}`;
@@ -61,6 +61,7 @@ export const powerMix = (
   const soFar = t.season_basis === "all_play"
     ? `weekly scores so far (beat ${pct(t.season_pct)} of the league)`
     : `this season's record (${record(t.wins, t.losses, t.ties)})`;
+  if (t.near_weeks === 0) return `${pct(t.season_weight)} ${soFar}. No weeks are left to project, so the rest is the same for every team`;
   return `${pct(t.season_weight)} ${soFar}, ${pctRest(t.season_weight)} ${projected}`;
 };
 

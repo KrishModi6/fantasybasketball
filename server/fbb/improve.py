@@ -37,6 +37,7 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
     yard = None if ctx.is_points else AllPlay(ctx, season)
     unit = 1.0 if yard is None else yard.per_value()  # categories a week per unit of player value
     weeks = weeks_left(ctx)
+    left = weeks / _weeks(ctx)  # under a week from the end, a problem counts for what it can still cost
     issues = []
     roster = ctx.team_roster(team_id)
     repl = replacement_fp(ctx)
@@ -44,8 +45,8 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
     # 1) Empty starting slots: games you can't fill.
     avg_empty = sum(r.empty_slot_games for r in league.values()) / len(league) / weeks
     empty = base.empty_slot_games / weeks
-    if empty > avg_empty + 1:
-        lost = (empty - avg_empty) * repl * unit
+    if (empty - avg_empty) * left > 1:
+        lost = (empty - avg_empty) * left * repl * unit
         issues.append({
             "kind": "empty_slots", "severity": lost,
             "title": "Unfilled starting slots",
@@ -55,9 +56,9 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
     # 2) Bench waste: playable games stuck on the bench (schedule overlap / too many similar players).
     avg_bench = sum(r.bench_games for r in league.values()) / len(league) / weeks
     bench = base.bench_games / weeks
-    if bench > avg_bench + 1:
+    if (bench - avg_bench) * left > 1:
         issues.append({
-            "kind": "bench_overflow", "severity": (bench - avg_bench) * repl * unit * 0.5,  # a consolidated game is worth part of one
+            "kind": "bench_overflow", "severity": (bench - avg_bench) * left * repl * unit * 0.5,  # a consolidated game is worth part of one
             "title": "Too many games on the bench",
             "detail": f"{bench:.1f} player-games per week can't be started (league average {avg_bench:.1f}). "
                       f"Consolidating two players into one better player (2-for-1 trade) converts depth into points.",
@@ -69,7 +70,7 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
         gap = repl - ctx.value_pg[pid]
         starts = base.starts.get(pid, 0.0) / weeks
         issues.append({
-            "kind": "below_replacement", "severity": gap * starts * unit, "player_id": pid,
+            "kind": "below_replacement", "severity": gap * starts * left * unit, "player_id": pid,
             "title": f"{pr.name} projects below replacement",
             "detail": (f"{pr.fp_pg:.1f} FP/G vs ~{repl:.1f} available on waivers." if yard is None else
                        f"{ctx.value_pg[pid]:.1f} category value a game vs ~{repl:.1f} available on waivers."),
@@ -82,7 +83,7 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
             continue
         gone = next((p for p, (_, back) in base.cuts.items() if back == pid), None)
         issues.append({
-            "kind": "ir_slot", "severity": ctx.value_pg[pid] * ctx.expected_games(pid) / weeks * unit, "player_id": pid,
+            "kind": "ir_slot", "severity": ctx.value_pg[pid] * ctx.expected_games(pid) / _weeks(ctx) * unit, "player_id": pid,
             "title": f"{ctx.proj[pid].name} is still in an IR slot",
             "detail": "He's no longer listed as out. He can't start from there, and ESPN blocks pickups until he's moved."
                       + (f" Your active spots are full, so someone has to go: {ctx.proj[gone].name} costs you the least."
@@ -98,7 +99,7 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
             detail = f"He {pr.absence()}." + (f" That costs about {lost:,.0f} points." if yard is None else "")
             if ir_open > 0 and slots.get(pid) != "IR" and listed_out:
                 detail += " Moving him to IR frees a roster spot for a pickup."
-            issues.append({"kind": "injury", "severity": lost / weeks, "player_id": pid,
+            issues.append({"kind": "injury", "severity": lost / _weeks(ctx), "player_id": pid,
                            "title": f"{pr.name} is {'out' if listed_out or pr.games_out >= 1 else 'hurt'}", "detail": detail})
     # 5) Category leagues: weakest categories.
     if yard is not None and yard.mps:

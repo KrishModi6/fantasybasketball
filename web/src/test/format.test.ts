@@ -70,10 +70,11 @@ describe("format", () => {
     expect(powerMix({ ...t, season_basis: "all_play" }, "near")).toBe("21% weekly scores so far (beat 37% of the league), 79% projected for the next 3 weeks (31%)");
     expect(powerMix({ ...t, season_basis: "all_play" }, "ros")).toBe("21% weekly scores so far (beat 37% of the league), 79% projected for the rest of the season (43%)");
     expect(powerMix({ ...t, season_basis: "record", near_weeks: 1 }, "near")).toBe("21% this season's record (1–5), 79% projected for this week (31%)");
+    expect(powerMix({ ...t, season_basis: "all_play", near_weeks: 0 }, "near")).toBe("21% weekly scores so far (beat 37% of the league). No weeks are left to project, so the rest is the same for every team");
     expect(powerMix({ ...t, season_basis: null, season_pct: null, season_weight: 0 }, "near")).toBe("All projected for the next 3 weeks (31%)");
   });
   it("names the weeks ahead and a rank", () => {
-    expect([nearLabel(3), nearLabel(1), nearLabel(undefined)]).toEqual(["Next 3 weeks", "This week", "Next 3 weeks"]);
+    expect([nearLabel(3), nearLabel(1), nearLabel(undefined), nearLabel(0)]).toEqual(["Next 3 weeks", "This week", "Next 3 weeks", "Season so far"]);
     expect([1, 2, 3, 4, 11, 12, 21].map(ordinal)).toEqual(["1st", "2nd", "3rd", "4th", "11th", "12th", "21st"]);
   });
   it("colours a trade's grade, and the plain verdict of an older one", () => {

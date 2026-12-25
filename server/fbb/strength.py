@@ -651,8 +651,9 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     reg = ctx.s.settings.regular_season_matchups
     cur = ctx.s.current_matchup_period
     now = [m for m in ctx.s.matchups if m.matchup_period == cur and m.away_team_id is not None]
-    # A regular week that's decided is in the weeks played, so it isn't one of the weeks ahead too.
-    first = cur + (cur <= reg and bool(now) and all(m.winner != "UNDECIDED" for m in now))
+    # A week that's decided isn't one of the weeks ahead. A regular one is in the weeks played, so it would count twice,
+    # and a final that's over would put the runner-up behind teams that missed it.
+    first = cur + (bool(now) and all(m.winner != "UNDECIDED" for m in now))
     ahead = [mp for mp in ctx.remaining_mps() if mp >= first]
     future_reg = [mp for mp in ctx.remaining_mps(include_playoffs=False) if mp > cur] or ahead
     ids = [t.id for t in ctx.s.teams]
@@ -770,12 +771,13 @@ def _cover(ctx: AnalysisContext, team_id: int, res: WindowResult) -> dict:
 def _strengths(ctx: AnalysisContext, ts: TeamStrength, teams: int) -> tuple[list[dict], list[dict]]:
     """What sets a team apart from the rest of the league, best and worst, each with the number behind it."""
     ex, good, bad = ts.explanation, [], []
+    left = min(1.0, weeks_left(ctx))  # in the season's last days a rate per week is large, but little is left to gain
 
     def add(better: bool, kind: str, text: str) -> None:
         (good if better else bad).append({"kind": kind, "text": text})
 
     for s in ex.get("stat_breakdown", []):
-        if abs(s["diff"]) >= 5:
+        if abs(s["diff"]) * left >= 5:
             add(s["diff"] > 0, "stat", f"{s['stat']}: {s['diff']:+.0f} pts a week vs the league average")
     for c in sorted(ex.get("category_win_prob", []), key=lambda c: -abs(c["win_prob"] - 0.5)):
         if abs(c["win_prob"] - 0.5) >= CATEGORY_EDGE:
@@ -785,15 +787,15 @@ def _strengths(ctx: AnalysisContext, ts: TeamStrength, teams: int) -> tuple[list
         add(d["cover_rank"] <= teams / 4, "depth", f"Bench depth: would keep {d['cover']:.0%} of {d['cover_player']}'s "
             f"production without him ({_ordinal(d['cover_rank'])} of {teams})")
     empty = d["empty_slots_per_week"] - d["league_avg_empty"]
-    if abs(empty) >= 2:
+    if abs(empty) * left >= 2:
         add(empty < 0, "empty_slots", f"Leaves {d['empty_slots_per_week']:.0f} starting slots empty a week "
             f"(league average {d['league_avg_empty']:.0f})")
     hurt = sum(i["fp_lost"] for i in ex["injuries"]) / weeks_left(ctx)
-    if hurt >= (20 if ctx.is_points else 0.5):
+    if hurt * left >= (20 if ctx.is_points else 0.5):
         names = ", ".join(i["name"] for i in ex["injuries"][:2])
         add(False, "injuries", f"Injuries: {names}" + (f", about {hurt:.0f} pts a week" if ctx.is_points else ""))
     games = ex["schedule"]["player_games_per_week"] - ex["schedule"]["league_avg"]
-    if abs(games) >= 1.5:
+    if abs(games) * left >= 1.5:
         add(games > 0, "schedule", f"{games:+.1f} player games a week vs the league average")
     return good[:4], bad[:4]
 
@@ -875,6 +877,7 @@ def _ordinal(n: int) -> str:
 
 
 def _add_summaries(ctx: AnalysisContext, teams: list[TeamStrength]) -> None:
+    left = min(1.0, weeks_left(ctx))  # as in _strengths
     for ts in teams:
         ex = ts.explanation
         bits = []
@@ -884,7 +887,7 @@ def _add_summaries(ctx: AnalysisContext, teams: list[TeamStrength]) -> None:
         if ctx.is_points:
             bits.append(f"{'projects' if bits else 'Projects'} {ts.ppw:,.0f} pts/week the rest of the way "
                         f"({ts.ppw_vs_avg:+,.0f} vs league average)")
-            sb = [s for s in ex.get("stat_breakdown", []) if abs(s["diff"]) >= 5]
+            sb = [s for s in ex.get("stat_breakdown", []) if abs(s["diff"]) * left >= 5]
             pos = [s for s in sb if s["diff"] > 0][:2]
             neg = [s for s in sb if s["diff"] < 0][:2]
             if pos:
@@ -897,7 +900,7 @@ def _add_summaries(ctx: AnalysisContext, teams: list[TeamStrength]) -> None:
                 bits.append("strongest in " + ", ".join(c["category"] for c in cw[:3]))
                 bits.append("weakest in " + ", ".join(c["category"] for c in cw[-2:]))
         d = ex.get("depth", {})
-        if d and d["empty_slots_per_week"] > d["league_avg_empty"] + 2:
+        if d and (d["empty_slots_per_week"] - d["league_avg_empty"]) * left > 2:
             bits.append(f"leaves {d['empty_slots_per_week']:.0f} starting slots empty per week")
         if ex.get("injuries"):
             worst = ex["injuries"][0]

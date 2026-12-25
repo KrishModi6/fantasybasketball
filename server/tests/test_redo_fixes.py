@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -19,7 +20,7 @@ from factories import make_snapshot
 from fbb.connectors import demo
 from fbb.connectors.base import ConnectorError
 from fbb.connectors.fileimport import FileConnector, parse_upload
-from fbb.improve import add_drop_moves
+from fbb.improve import add_drop_moves, diagnose
 from fbb.matchup_sim import categories_won, week_results
 from fbb.models import GameLog, Matchup, ScoringSettings, TrackingLine
 from fbb.projections import ProjectionEngine
@@ -186,8 +187,9 @@ def test_a_week_decided_on_its_last_day_counts_once():
     assert evening == pytest.approx(morning, abs=0.01)
 
 
+@pytest.mark.parametrize("day", [0, 1])  # the evening the final is decided, and the day after
 @pytest.mark.parametrize("consolation", [False, True])
-def test_the_rankings_after_the_season_are_the_seasons_own(consolation):
+def test_the_rankings_after_the_season_are_the_seasons_own(consolation, day):
     """With no week left to look ahead to, the last matchup's scores put the runner-up behind teams that missed the final."""
     records = {1: (9, 3), 2: (8, 4), 3: (7, 5), 4: (6, 6), 5: (4, 8), 6: (2, 10)}
     snap = _playoff_league(6, 2, [1], records)
@@ -198,7 +200,7 @@ def test_the_rankings_after_the_season_are_the_seasons_own(consolation):
         snap.matchups += [_bracket_game(13, 5, 3, "HOME", tier="LOSERS_CONSOLATION_LADDER"),
                           _bracket_game(13, 6, 4, "HOME", tier="LOSERS_CONSOLATION_LADDER")]
     _start_week(snap, 13)
-    snap.current_period = snap.settings.matchup_periods[13][-1] + 1
+    snap.current_period = snap.settings.matchup_periods[13][-1] + day
     rows = league_strength(_ctx(snap))
     assert [ts.team_id for ts in rows] == [1, 2, 3, 4, 5, 6] and {ts.near_weeks for ts in rows} == {0}
 
@@ -218,6 +220,18 @@ def test_the_last_regular_week_decided_counts_once_in_both_rankings(bye):
     scores.append({ts.team_id: (ts.power_score, ts.ros_score) for ts in league_strength(_ctx(snap), with_sim=False)})
     for t, evening in scores[0].items():
         assert evening == pytest.approx(scores[1][t], abs=0.02)
+
+
+def test_one_empty_slot_on_the_last_day_isnt_a_weak_spot():
+    """Read as a rate per week, a single empty slot on the season's last day was four a week, and a problem to fix."""
+    snap = _two_week_rounds()
+    snap.current_matchup_period, snap.current_period = 14, snap.settings.matchup_periods[14][-1]
+    ctx = _ctx(snap)
+    windows = team_windows(ctx)
+    average = sum(w.empty_slot_games for w in windows.values()) / len(windows)
+    for more, expected in ((0.9, False), (1.5, True)):
+        mine = replace(windows[1], empty_slot_games=average + more)
+        assert any(i["kind"] == "empty_slots" for i in diagnose(ctx, 1, mine, windows)) == expected
 
 
 def test_a_league_without_a_schedule_keeps_this_week_in_its_rankings():
