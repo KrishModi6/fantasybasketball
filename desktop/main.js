@@ -258,6 +258,7 @@ function createWindow(server, local, splash = false) {
         `--courtside-server=${server}`,
         `--courtside-version=${app.getVersion()}`,
         `--courtside-local=${local ? "1" : "0"}`,
+        `--courtside-store=${STORE ? "1" : "0"}`,
       ],
     },
   });
@@ -273,9 +274,9 @@ function createWindow(server, local, splash = false) {
     else if (direction === "left") stepHistory(win, 1);
   });
 
-  // Links to ESPN, docs, etc. open in the system browser, never inside the app.
+  // Links to ESPN, docs, etc. open in the system browser, never inside the app, and mailto: links in the email app.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (/^(https?|mailto):/.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
@@ -663,25 +664,35 @@ function useStoreData() {
   const downloaded = app.getPath("userData");
   const own = storeDataDir(process.execPath, process.env.LOCALAPPDATA);
   if (!own) return true;
-  if (canImport(downloaded, own)) {
-    // The lock belongs to the data folder, so while it's the downloaded copy's, this asks whether that copy is open.
-    if (!app.requestSingleInstanceLock()) {
+  if (canImport(downloaded, own) && !bringLeagues(downloaded, own)) return false;
+  fs.mkdirSync(own, { recursive: true });
+  app.setPath("userData", own);
+  return true;
+}
+
+function bringLeagues(downloaded, own) {
+  // The lock belongs to the data folder, which is still the downloaded copy's: holding it keeps that copy closed
+  // while its leagues are copied, and a second click on this one waiting.
+  for (let tries = 0; !app.requestSingleInstanceLock(); tries++) {
+    if (tries === 10) {
       dialog.showErrorBox("Close the other Courtside first", "The copy of Courtside you downloaded is still open. "
         + "Close it, then open this one again, so your leagues come across.");
       return false;
     }
-    app.releaseSingleInstanceLock();
-    try {
-      importData(downloaded, own);
-    } catch (err) {
-      dialog.showErrorBox("Courtside couldn't bring your leagues across", `${err.message}\n\n`
-        + "They're still safe in the copy you downloaded. Open Courtside again to retry.");
-      return false;
-    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    if (!canImport(downloaded, own)) return true; // the first click's copy just did it
   }
-  fs.mkdirSync(own, { recursive: true });
-  app.setPath("userData", own);
-  return true;
+  try {
+    if (canImport(downloaded, own)) importData(downloaded, own);
+    return true;
+  } catch (err) {
+    dialog.showErrorBox("Courtside couldn't bring your leagues across", `${err.message}\n\n`
+      + "They're still safe in the copy you downloaded. Open Courtside again to retry. "
+      + `To start without them instead, first move this folder somewhere else:\n${downloaded}`);
+    return false;
+  } finally {
+    app.releaseSingleInstanceLock();
+  }
 }
 
 // One copy at a time: two engines would share one database.

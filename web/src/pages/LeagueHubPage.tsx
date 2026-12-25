@@ -6,6 +6,7 @@ import { leagueSize, useLeagueCtx } from "../components/Layout";
 import { AdminCode } from "../components/Rulings";
 import { Dialog, ErrorBox, Notice, PageHead, Panel } from "../components/ui";
 import { api, isLocalApp } from "../lib/api";
+import { deleteAssistantHistory } from "../lib/assistantHistory";
 import { useAuth } from "../lib/auth";
 import { fmt0, record, relTime, shortDate, sourceLabel } from "../lib/format";
 import { useMembers } from "../lib/queries";
@@ -188,6 +189,7 @@ function Members() {
 }
 
 function OwnerSettings() {
+  const { user } = useAuth();
   const { league } = useLeagueCtx();
   const qc = useQueryClient();
   const toast = useToast();
@@ -215,6 +217,7 @@ function OwnerSettings() {
   const del = useMutation({
     mutationFn: () => api(`/api/leagues/${league.id}`, { method: "DELETE" }),
     onSuccess: () => {
+      deleteAssistantHistory(user!.id, league.id);
       qc.invalidateQueries({ queryKey: ["leagues"] });
       nav("/leagues", { replace: true });
     },
@@ -267,6 +270,7 @@ function Leave() {
   const leave = useMutation({
     mutationFn: () => api(`/api/leagues/${league.id}/members/${user!.id}`, { method: "DELETE" }),
     onSuccess: () => {
+      deleteAssistantHistory(user!.id, league.id);
       qc.invalidateQueries({ queryKey: ["leagues"] });
       nav("/leagues", { replace: true });
     },

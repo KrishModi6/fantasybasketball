@@ -107,6 +107,17 @@ export function saveAssistantHistory(key: string, history: AssistantHistory, pre
   }
 }
 
+/** Deletes a league's conversations, once the league itself is gone and nothing else can reach them. */
+export function deleteAssistantHistory(userId: string, leagueId: string) {
+  const key = assistantHistoryKey(userId, leagueId);
+  try {
+    for (const item of Object.keys(localStorage)) if (item.startsWith(`${key}:`)) localStorage.removeItem(item);
+    sessionStorage.removeItem(`cs.ai.${leagueId}`);
+  } catch {
+    // Storage that can't be reached holds no conversations.
+  }
+}
+
 export function updateAssistantThread(
   history: AssistantHistory,
   id: string,

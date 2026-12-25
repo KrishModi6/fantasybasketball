@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/api";
+import { assistantHistoryKey, deleteAssistantHistory } from "../lib/assistantHistory";
+import { reportUrl } from "../lib/support";
 import AssistantPage from "../pages/AssistantPage";
 
 const request = vi.hoisted(() => vi.fn());
@@ -211,4 +213,22 @@ it("continues a trade answer with its own response ID when using a suggested fol
   expect(request.mock.calls[1]![1].body).toEqual({
     prompt: "What would make this trade worth it?", previous_response_id: "resp_trade",
   });
+});
+
+it("deletes a league's conversations with the league, and no other league's", () => {
+  const mine = assistantHistoryKey("me", "gone");
+  localStorage.setItem(`${mine}:thread:1`, "{}");
+  localStorage.setItem(`${mine}:active`, "1");
+  localStorage.setItem(`${assistantHistoryKey("me", "kept")}:thread:1`, "{}");
+  deleteAssistantHistory("me", "gone");
+  expect(Object.keys(localStorage)).toEqual([`${assistantHistoryKey("me", "kept")}:thread:1`]);
+});
+
+it("reports an answer by email once there's an address, in a link short enough for Windows", () => {
+  const url = reportUrl("Who should I start?", "Start Dončić 🏀 ".repeat(400), "help@example.com");
+  expect(url).toMatch(/^mailto:help@example\.com\?subject=/);
+  expect(url.length).toBeLessThan(1900);
+  expect(decodeURIComponent(url)).toContain("Question: Who should I start?");
+  for (let pad = 0; pad < 45; pad++) expect(() => reportUrl("x".repeat(pad), "🏀".repeat(900), "help@example.com")).not.toThrow();
+  expect(reportUrl("a", "b", null)).toMatch(/^https:\/\/github\.com\//);
 });

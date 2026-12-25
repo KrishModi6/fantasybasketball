@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("courtside", {
   version: arg("courtside-version"),
   platform: process.platform,
   local: arg("courtside-local") === "1", // talking to the engine bundled with this app
+  store: arg("courtside-store") === "1", // installed from the Microsoft Store
   setTheme: (theme) => ipcRenderer.invoke("courtside:theme", theme),
   openMenu: (x, y) => ipcRenderer.invoke("courtside:menu", x, y),
   releaseNotes: () => ipcRenderer.invoke("courtside:release-notes"),

@@ -23,6 +23,7 @@ declare global {
       platform?: string;
       version?: string;
       local?: boolean;
+      store?: boolean; // installed from the Microsoft Store
       setTheme?: (theme: "dark" | "light") => Promise<void>;
       openMenu?: (x: number, y: number) => Promise<void>;
       releaseNotes?: () => Promise<string>;

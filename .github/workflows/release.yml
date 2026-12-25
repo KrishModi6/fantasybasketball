@@ -43,7 +43,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -180,17 +180,24 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "The installer failed with exit code $($p.ExitCode)" }
           $p = Start-Process -FilePath "$dir\resources\engine\courtside-engine.exe" -ArgumentList "--self-test" -Wait -PassThru -NoNewWindow
           if ($p.ExitCode -ne 0) { throw "The installed engine failed its self-test with exit code $($p.ExitCode)" }
-      # The same app, packed for the Microsoft Store, then installed beside the copy above.
+      # The same app, packed for the Microsoft Store, then installed beside the copy above. These three steps fail a
+      # practice build, but not a release: the Store's package isn't in it, so it shouldn't hold up everyone else's.
       - name: Build the Microsoft Store package
+        id: store-build
         if: runner.os == 'Windows'
+        continue-on-error: ${{ github.ref_type == 'tag' || inputs.publish == true }}
         run: npm --prefix desktop run dist:store
       - name: Self-test the Microsoft Store package
+        id: store-test
         if: runner.os == 'Windows'
+        continue-on-error: ${{ github.ref_type == 'tag' || inputs.publish == true }}
         shell: pwsh
         run: ./desktop/scripts/test-store.ps1 -Package (Get-Item desktop\release\Courtside-Store-*.appx) -Installed "$env:RUNNER_TEMP\Courtside"
       # What the Store runs on a submission. Its optional tests don't count: one notes that Python can start programs.
       - name: Check the package with Microsoft's certification kit
+        id: store-certify
         if: runner.os == 'Windows'
+        continue-on-error: ${{ github.ref_type == 'tag' || inputs.publish == true }}
         shell: pwsh
         run: |
           $report = "$env:RUNNER_TEMP\certification.xml"
@@ -249,7 +256,7 @@ jobs:
             desktop/release/Courtside-*-mac-*.zip.blockmap
             desktop/release/latest-mac.yml
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Windows'
+        if: steps.store-build.outcome == 'success' && steps.store-test.outcome == 'success' && steps.store-certify.outcome == 'success'
         with:
           name: Microsoft-Store
           if-no-files-found: error

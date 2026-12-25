@@ -102,10 +102,12 @@ Close-Courtside $Installed
 Invoke-Sql "$old\courtside.db" "CREATE TABLE store_test AS SELECT 'from the downloaded copy' AS note" | Out-Null
 $secret = Get-Content "$old\engine-secret" -Raw
 $before = (Get-FileHash "$old\courtside.db").Hash
-& $open
+& $open; & $open # a double-click: only one may copy the leagues
 Wait-For "the Store copy's engine" { Get-Engine $app.InstallLocation }
 Assert (Test-Path "$own\courtside.db") "its database is in its own folder"
 Assert ((Invoke-Sql "$own\courtside.db" "SELECT note FROM store_test") -match "from the downloaded copy") "the leagues came across"
+$engines = @(Get-Process courtside-engine | Where-Object { $_.Path -like "$($app.InstallLocation)\*" })
+Assert ($engines.Count -eq 1) "a double-click opened it once"
 Assert ((Get-Content "$own\engine-secret" -Raw) -eq $secret) "so did the key to their saved sign-ins"
 Assert (Test-Path "$own\logs\engine.log") "its logs are where Help > Open engine log looks"
 Start-Sleep 25 # a downloaded copy would have looked for an update by now

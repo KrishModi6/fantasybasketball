@@ -14,7 +14,7 @@ What to enter on each page of the submission in [Partner Center](https://partner
 - **Does this app access, collect or transmit personal information?** Yes.
 - **Privacy policy URL:** `https://github.com/KrishModi6/fantasybasketball/blob/main/docs/PRIVACY.md`
 - **Website:** `https://github.com/KrishModi6/fantasybasketball`
-- **Support contact:** customers can see this. An email address you don't mind being public works best, because the privacy policy tells people they can write to it privately. The alternative is `https://github.com/KrishModi6/fantasybasketball/issues`, where everything is public.
+- **Support contact:** an email address, which customers can see, so use one you don't mind being public. It has to be an address and not the GitHub page, because the privacy policy promises one, and not everyone has a GitHub account. Put the same one in `SUPPORT_EMAIL` in `web/src/lib/support.ts` before building the package: it's where the flag button on an AI answer sends reports.
 - **System requirements:** an internet connection.
 
 ## Age ratings
@@ -50,7 +50,7 @@ Upload the `.appx` from the **Microsoft-Store** artifact. Only Windows 10/11 Des
 >
 > Try the demo league first: it needs no account and no fantasy team. To use your own league, you need an ESPN fantasy basketball league or a league file to import. Courtside supports head-to-head points and category leagues, not roto.
 >
-> Courtside is free and open source, with no ads. It runs on your computer and never changes anything in your ESPN league. Uninstalling it also deletes its data from your computer.
+> Courtside is free and open source, with no ads. It runs on your computer and never changes anything in your ESPN league. Uninstalling it also deletes the data it saved.
 >
 > Courtside is an independent project. It isn't affiliated with or endorsed by ESPN, the NBA or OpenAI.
 
@@ -74,11 +74,11 @@ Upload the `.appx` from the **Microsoft-Store** artifact. Only Windows 10/11 Des
 
 **Notes for certification**
 
-> No account or sign-in is needed to test. Open the app, choose "Demo league" and press "Create demo league". Every feature works there.
+> No account or sign-in is needed to test. Open the app, choose "Demo league" and press "Create demo league". Then open Team and choose any team, because the lineup, waiver and assistant advice is written for one team. Everything can be tried there except league votes and rulings on completed trades, which need a real ESPN league.
 >
 > Trades: open Trades, choose two teams, tick a player on each and press "Evaluate trade".
 >
-> The app uses live generative AI in one place, the Assistant page, and only when the user asks something. Answers are labelled as AI. The flag button next to an answer opens a report form in the browser.
+> The app uses live generative AI in one place, the Assistant page, and only when the user asks something. Answers are labelled as AI. To try it, open Assistant and ask "Who should I pick up this week?". The flag button next to an answer opens an email to the developer that reports it.
 >
 > Connecting a real league is optional and needs the user's own ESPN fantasy league. The app only reads from ESPN.
 >

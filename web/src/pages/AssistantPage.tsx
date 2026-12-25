@@ -12,6 +12,7 @@ import { api, ApiError, isLocalApp } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { shortDate } from "../lib/format";
 import { useAiStatus } from "../lib/queries";
+import { reportUrl } from "../lib/support";
 import { useToast } from "../lib/toast";
 import type { AiAnswer, AiStatus, AssistantTradeContext } from "../lib/types";
 import "./AssistantPage.css";
@@ -27,8 +28,6 @@ const PRESETS = [
   { key: "rankings_recap", title: "Rankings recap", desc: "A quick read on every team's record and playoff outlook.", icon: AudioLines },
 ];
 
-// Public pages on GitHub, which open in the browser. Nothing from the answer goes in the link.
-const REPORT_URL = "https://github.com/KrishModi6/fantasybasketball/issues/new?template=ai_answer.yml";
 const PRIVACY_URL = "https://github.com/KrishModi6/fantasybasketball/blob/main/docs/PRIVACY.md";
 
 const TRADE_ACTION = {
@@ -385,7 +384,7 @@ function AssistantConversation({ scope }: { scope: string }) {
                         <button className="btn ghost icon" aria-label="Copy answer" title="Copy answer" onClick={() => void copyAnswer(t)}>
                           <Copy aria-hidden="true" />
                         </button>
-                        <a className="btn ghost icon" href={REPORT_URL} target="_blank" rel="noreferrer"
+                        <a className="btn ghost icon" href={reportUrl(t.prompt, t.answer)} target="_blank" rel="noreferrer"
                           aria-label="Report answer" title="Report a wrong or inappropriate answer">
                           <Flag aria-hidden="true" />
                         </a>

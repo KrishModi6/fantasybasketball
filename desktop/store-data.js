@@ -9,9 +9,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-// The leagues, the key that unlocks their saved ESPN sign-ins, the settings, and downloaded NBA data (it would be
-// downloaded again). The rest is Electron's and logs.
-const KEPT = ["courtside.db", "courtside.db-wal", "engine-secret", "window-theme", "Local Storage", "engine-cache"];
+// The leagues, and the key that unlocks their saved ESPN sign-ins.
+const NEEDED = ["courtside.db", "courtside.db-wal", "engine-secret"];
+// Settings, conversations with the assistant, and NBA data that would be downloaded again. The rest is Electron's
+// and logs.
+const EXTRAS = ["window-theme", "Local Storage", "engine-cache"];
 
 /** The Store version's own data folder, from where Windows installed it, or null for any other copy. */
 function storeDataDir(exe, localAppData) {
@@ -23,13 +25,24 @@ function storeDataDir(exe, localAppData) {
 /** True when `to` is new and `from`, a downloaded copy's data folder, has leagues to bring along. */
 const canImport = (from, to) => !fs.existsSync(to) && fs.existsSync(path.join(from, "courtside.db"));
 
-/** Copies a downloaded copy's data into the new folder `to`. `from` stays as it is; `to` appears complete or not at all. */
+/**
+ * Copies a downloaded copy's data into the new folder `to`. `from` stays as it is; `to` appears with every league or
+ * not at all. Only for whoever holds the lock on `from` (bringLeagues in main.js): two at once would mix up.
+ */
 function importData(from, to) {
   const partial = `${to}.partial`;
   fs.rmSync(partial, { recursive: true, force: true });
   fs.mkdirSync(partial, { recursive: true });
-  for (const name of KEPT) {
-    if (fs.existsSync(path.join(from, name))) fs.cpSync(path.join(from, name), path.join(partial, name), { recursive: true });
+  const copy = (name) => fs.existsSync(path.join(from, name))
+    && fs.cpSync(path.join(from, name), path.join(partial, name), { recursive: true });
+  NEEDED.forEach(copy);
+  for (const name of EXTRAS) {
+    try {
+      copy(name);
+    } catch (err) {
+      console.error(`Left ${name} behind:`, err); // not worth keeping anyone from their leagues
+      fs.rmSync(path.join(partial, name), { recursive: true, force: true });
+    }
   }
   fs.renameSync(partial, to);
 }
