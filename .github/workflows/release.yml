@@ -226,7 +226,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Set-MpPreference -MAPSReporting Advanced -PUAProtection Enabled
+          # Now and then Defender's service isn't running yet on a build machine.
+          for ($try = 1; ; $try++) {
+            try { Set-MpPreference -MAPSReporting Advanced -PUAProtection Enabled -ErrorAction Stop; break }
+            catch {
+              if ($try -eq 10) { throw }
+              "Defender isn't ready: $_"
+              Start-Service WinDefend -ErrorAction Continue
+              Start-Sleep 20
+            }
+          }
           Update-MpSignature -ErrorAction Continue
           function Get-Verdict($path) {
             $out = & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $path -DisableRemediation | Out-String
