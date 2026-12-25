@@ -7,10 +7,11 @@
 // so the Store version keeps to its own folder and copies the other one's leagues the first time it opens.
 
 const fs = require("node:fs");
+const fsp = require("node:fs/promises");
 const path = require("node:path");
 
-// The leagues, and the key that unlocks their saved ESPN sign-ins.
-const NEEDED = ["courtside.db", "courtside.db-wal", "engine-secret"];
+// The key that unlocks saved ESPN sign-ins, and the leagues. The database goes last: having it means having it all.
+const NEEDED = ["engine-secret", "courtside.db-wal", "courtside.db"];
 // Settings, conversations with the assistant, and NBA data that would be downloaded again. The rest is Electron's
 // and logs.
 const EXTRAS = ["window-theme", "Local Storage", "engine-cache"];
@@ -22,39 +23,57 @@ function storeDataDir(exe, localAppData) {
   return found && localAppData ? path.join(localAppData, "Packages", `${found[1]}_${found[2]}`, "LocalState", "Courtside") : null;
 }
 
-/** True when `to` is new and `from`, a downloaded copy's data folder, has leagues to bring along. */
-const canImport = (from, to) => !fs.existsSync(to) && fs.existsSync(path.join(from, "courtside.db"));
+/** True until the Store version's folder `to` has leagues, if `from`, a downloaded copy's folder, has some to bring. */
+const canImport = (from, to) => !fs.existsSync(path.join(to, "courtside.db")) && fs.existsSync(path.join(from, "courtside.db"));
+
+/** Whether a copy of Courtside has the data folder `dir` open: it keeps this file to itself for as long as it runs. */
+function isOpen(dir) {
+  try {
+    fs.closeSync(fs.openSync(path.join(dir, "lockfile"), "r+"));
+    return false; // left behind by a crash
+  } catch (err) {
+    return err.code !== "ENOENT";
+  }
+}
 
 /**
- * Copies a downloaded copy's data into the new folder `to`. `from` stays as it is; `to` appears with every league or
- * not at all. Only for whoever holds the lock on `from` (bringLeagues in main.js): two at once would mix up.
+ * Copies a downloaded copy's data into `to`, and leaves `from` as it is. False if that copy was opened meanwhile,
+ * which could tear the database in two. Nothing in `to` counts until the database is there, so it can always run
+ * again. It never holds up the app: Windows ends one that doesn't answer a second click for 20 seconds.
  */
-function importData(from, to) {
-  const partial = `${to}.partial`;
-  fs.rmSync(partial, { recursive: true, force: true });
-  fs.mkdirSync(partial, { recursive: true });
-  // With a filter Node copies folders in JavaScript. Its own code for that can take the whole app down, with no error
-  // to catch, over a folder it can't read or an accent in the path (as in a Windows user's name).
-  const copy = (name) => fs.existsSync(path.join(from, name))
-    && fs.cpSync(path.join(from, name), path.join(partial, name), { recursive: true, filter: () => true });
-  NEEDED.forEach(copy);
+async function importData(from, to) {
+  const partial = path.join(to, "importing");
+  const remove = (dir) => fsp.rm(dir, { recursive: true, force: true });
+  const copy = async (name) => fs.existsSync(path.join(from, name))
+    && fsp.cp(path.join(from, name), path.join(partial, name), { recursive: true });
+  await remove(partial);
+  await fsp.mkdir(partial, { recursive: true });
   for (const name of EXTRAS) {
-    try {
-      copy(name);
-    } catch (err) {
+    await copy(name).catch((err) => {
       console.error(`Left ${name} behind:`, err); // not worth keeping anyone from their leagues
-      fs.rmSync(path.join(partial, name), { recursive: true, force: true });
-    }
+      return remove(path.join(partial, name));
+    });
   }
-  // Windows won't rename a folder while a virus scanner has one of its new files open, which passes in a moment.
+  for (const name of NEEDED) await copy(name);
+  if (isOpen(from)) return false;
+  for (const name of [...EXTRAS, ...NEEDED]) {
+    await remove(path.join(to, name)); // from a try that didn't finish
+    if (fs.existsSync(path.join(partial, name))) await move(path.join(partial, name), path.join(to, name));
+  }
+  await remove(partial).catch(() => {});
+  return true;
+}
+
+/** Windows won't rename a folder while a virus scanner has one of its new files open, which passes in a moment. */
+async function move(from, to) {
   for (let tries = 0; ; tries++) {
     try {
-      return fs.renameSync(partial, to);
+      return await fsp.rename(from, to);
     } catch (err) {
       if (tries === 20) throw err;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+      await new Promise((done) => setTimeout(done, 250));
     }
   }
 }
 
-module.exports = { storeDataDir, canImport, importData };
+module.exports = { storeDataDir, canImport, isOpen, importData };

@@ -20,7 +20,7 @@ const netSocket = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const macUpdate = require("./mac-update");
-const { storeDataDir, canImport, importData } = require("./store-data");
+const { storeDataDir, canImport, isOpen, importData } = require("./store-data");
 
 const SCHEME = "app";
 const HOST = "fbb";
@@ -659,44 +659,38 @@ async function boot() {
   }
 }
 
-/** Points the Store version at its own data folder (see store-data.js). False when Courtside can't open yet. */
-function useStoreData() {
-  const downloaded = app.getPath("userData");
-  const own = storeDataDir(process.execPath, process.env.LOCALAPPDATA);
-  if (!own) return true;
-  if (canImport(downloaded, own) && !bringLeagues(downloaded, own)) return false;
-  fs.mkdirSync(own, { recursive: true });
-  app.setPath("userData", own);
+/** Copies the leagues of a downloaded copy into the Store version's folder. False when Courtside should close instead. */
+async function bringLeagues(from, to) {
+  const ask = async (message, detail, ...buttons) => buttons[(await dialog.showMessageBox({
+    type: "warning", title: "Courtside", message, detail, buttons, cancelId: buttons.length - 1, noLink: true,
+  })).response];
+  while (canImport(from, to)) {
+    // It may be on its way out: someone just closed it.
+    for (let tries = 0; isOpen(from) && tries < 10; tries++) await new Promise((done) => setTimeout(done, 300));
+    try {
+      if (!isOpen(from) && await importData(from, to)) return true;
+      if (await ask("Close the other Courtside first", "The copy of Courtside you downloaded is still open. "
+        + "Close it, then try again, so your leagues come across.", "Try again", "Quit") === "Quit") return false;
+    } catch (err) {
+      const answer = await ask("Courtside couldn't bring your leagues across", `${err.message}\n\n`
+        + "They're still safe in the copy you downloaded. If you start without them, you can add them again here.",
+      "Try again", "Start without them", "Quit");
+      if (answer !== "Try again") return answer !== "Quit";
+    }
+  }
   return true;
 }
 
-function bringLeagues(downloaded, own) {
-  // The lock belongs to the data folder, which is still the downloaded copy's: holding it keeps that copy closed
-  // while its leagues are copied, and a second click on this one waiting.
-  for (let tries = 0; !app.requestSingleInstanceLock(); tries++) {
-    if (tries === 10) {
-      dialog.showErrorBox("Close the other Courtside first", "The copy of Courtside you downloaded is still open. "
-        + "Close it, then open this one again, so your leagues come across.");
-      return false;
-    }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
-    if (!canImport(downloaded, own)) return true; // the first click's copy just did it
-  }
-  try {
-    if (canImport(downloaded, own)) importData(downloaded, own);
-    return true;
-  } catch (err) {
-    dialog.showErrorBox("Courtside couldn't bring your leagues across", `${err.message}\n\n`
-      + "They're still safe in the copy you downloaded. Open Courtside again to retry. "
-      + `To start without them instead, first move this folder somewhere else:\n${downloaded}`);
-    return false;
-  } finally {
-    app.releaseSingleInstanceLock();
-  }
+// The Store version keeps to its own data folder (see store-data.js), and brings the leagues of a downloaded copy.
+const ownData = STORE && storeDataDir(process.execPath, process.env.LOCALAPPDATA);
+const downloadedData = app.getPath("userData");
+if (ownData) {
+  fs.mkdirSync(ownData, { recursive: true });
+  app.setPath("userData", ownData);
 }
 
 // One copy at a time: two engines would share one database.
-if ((STORE && !useStoreData()) || !app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
@@ -706,7 +700,10 @@ if ((STORE && !useStoreData()) || !app.requestSingleInstanceLock()) {
       win.focus();
     }
   });
-  app.whenReady().then(boot);
+  app.whenReady().then(async () => {
+    if (ownData && !await bringLeagues(downloadedData, ownData)) return app.quit();
+    return boot();
+  });
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0 && engine) loadApp(createWindow(engine.url, true));
   });

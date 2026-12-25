@@ -106,7 +106,7 @@ Start-Sleep 1
 $says = Get-WindowText $asks
 "   it says: $says"
 Assert ($says -match "Close the other Courtside first") "it asks for the other copy to be closed"
-Assert (-not (Test-Path $own)) "it copied nothing while the other copy was open"
+Assert (-not (Test-Path "$own\courtside.db")) "it copied nothing while the other copy was open"
 $asks.CloseMainWindow() | Out-Null
 Wait-For "the Store copy to quit" { -not (Get-Process Courtside -ErrorAction Ignore | Where-Object { $_.Path -like "$($app.InstallLocation)\*" }) } | Out-Null
 
