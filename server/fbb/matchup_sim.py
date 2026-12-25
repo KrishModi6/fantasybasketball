@@ -423,19 +423,34 @@ def finished_weeks(ctx: AnalysisContext) -> list[dict]:
     return out
 
 
+def categories_won(home: dict[str, float], away: dict[str, float], categories: list[str]) -> tuple[int, int]:
+    """How many categories each side won, from the totals of a finished week."""
+    def total(stats: dict[str, float], c: str) -> float:
+        if c in RATIO_STATS and c not in stats:
+            made, tried = RATIO_STATS[c]
+            return stats.get(made, 0.0) / max(stats.get(tried, 0.0), 1.0)
+        return stats.get(c, 0.0) * (-1 if c in LOWER_IS_BETTER else 1)
+
+    pairs = [(total(home, c), total(away, c)) for c in categories]
+    return sum(h > a for h, a in pairs), sum(a > h for h, a in pairs)
+
+
 def week_results(ctx: AnalysisContext, mp: int) -> list[dict]:
-    """A finished week's final scores and winners, as ESPN recorded them."""
+    """A finished week's final scores and winners, as ESPN recorded them. In a category league the score is the
+    categories won, counted here when ESPN hasn't filled it in."""
     rows = []
     for m in ctx.s.matchups:
         if m.matchup_period != mp or m.away_team_id is None:
             continue
-        winner = m.winner
+        winner, home, away = m.winner, m.home_score, m.away_score
+        if not ctx.is_points and not home and not away and m.home_stats and m.away_stats:
+            home, away = categories_won(m.home_stats, m.away_stats, ctx.scoring.categories)
         if winner == "UNDECIDED":  # ESPN closes a week's results a few hours after its last game
-            winner = "HOME" if m.home_score > m.away_score else "AWAY" if m.away_score > m.home_score else "TIE"
+            winner = "HOME" if home > away else "AWAY" if away > home else "TIE"
         rows.append({
             "home_id": m.home_team_id, "away_id": m.away_team_id,
             "home_name": ctx.s.team(m.home_team_id).name, "away_name": ctx.s.team(m.away_team_id).name,
-            "home_score": m.home_score, "away_score": m.away_score, "winner": winner,
+            "home_score": home, "away_score": away, "winner": winner,
             # Playoff weeks also have consolation games; only the winners bracket decides the title.
             "consolation": m.is_playoff and m.playoff_tier not in (None, "WINNERS_BRACKET"),
         })

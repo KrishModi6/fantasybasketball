@@ -250,6 +250,7 @@ def team_detail(a: LeagueAnalysis, team_id: int) -> dict:
     upcoming = []
     for mp in ctx.remaining_mps()[:6]:
         m, v = season.by_mp.get(mp, [0.0, 0.0])
+        v += (ctx.late_week_cv(mp) * m) ** 2  # the season's end is less certain, as in the odds
         days = ctx.s.settings.matchup_periods.get(mp, [])
         d0 = ctx.s.schedule.period_dates.get(days[0]) if days else None
         d1 = ctx.s.schedule.period_dates.get(days[-1]) if days else None

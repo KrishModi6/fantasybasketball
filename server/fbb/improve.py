@@ -175,7 +175,8 @@ def add_drop_moves(ctx: AnalysisContext, team_id: int, base: WindowResult, limit
     room, to_ir = _room(ctx, team_id, roster)
     droppable: list[str | None] = [None] if room else sorted(
         _droppable(ctx, team_id, roster), key=lambda pid: values[pid]["ros_value"])[:DROP_CANDIDATES]
-    weeks = _weeks(ctx, ctx.days)
+    # Per week as on the Trades page: a category league averages over its matchups.
+    weeks = _weeks(ctx, ctx.days) if yard is None else max(len(yard.mps), 1)
     week_days = ctx.matchup_days(ctx.s.current_matchup_period)
     base_week = ctx.project_window(roster, week_days, team_id=team_id).mean if week_days else 0.0
     out = []

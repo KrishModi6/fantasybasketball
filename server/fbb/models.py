@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from .constants import (
     DEFAULT_CATEGORIES,
@@ -23,7 +23,7 @@ from .constants import (
 class ScoringSettings(BaseModel):
     kind: Literal["points", "categories"] = "points"
     # Points leagues: stat key -> fantasy points per unit.
-    points: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_POINTS_SCORING))
+    points: dict[str, FiniteFloat] = Field(default_factory=lambda: dict(DEFAULT_POINTS_SCORING))
     # Category leagues: ordered list of category keys (e.g. "FG%", "3PM", "TO").
     categories: list[str] = Field(default_factory=lambda: list(DEFAULT_CATEGORIES))
 

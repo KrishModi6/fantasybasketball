@@ -481,7 +481,10 @@ class AnalysisContext:
         def named(ts: list[str]) -> list[tuple[str, float]]:
             out = []
             for t in ts[:3]:
-                pt, own = self.p_play(t), self.team_days.get(self.s.players[t].pro_team, set())
+                team = self.s.players[t].pro_team
+                pt, own = self.p_play(t), self.team_days.get(team, set())
+                if self.today_state(team) == "final":  # tonight's game is no longer one to miss
+                    own = own - {self.s.current_period}
                 out.append((t, round(sum(1 - pt.get(d, 0.0) for d in days if d in own), 1)))
             return out
 
@@ -863,7 +866,9 @@ class AnalysisContext:
                 res.stats[stat] = res.stats.get(stat, 0.0) + x
         if not track_stats:
             # Totals of counting stats from started games (used for explanations).
-            for pid, q in res.starts.items():
+            # On each day's form, as his points are, so the lines add up to them.
+            for pid, points in res.points.items():
+                q = points / val[pid] if val[pid] else res.starts.get(pid, 0.0)
                 for stat, x in self.proj[pid].per_game.items():
                     res.stats[stat] = res.stats.get(stat, 0.0) + q * x
         return res

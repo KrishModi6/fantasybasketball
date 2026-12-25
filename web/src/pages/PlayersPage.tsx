@@ -5,6 +5,7 @@ import { Delta, ErrorBox, LoadingBlock, PageHead, Panel, PlayerName, Segmented, 
 import { fmt0, fmt1, teammateLabel } from "../lib/format";
 import type { TermKey } from "../lib/glossary";
 import { usePlayers } from "../lib/queries";
+import type { PlayerRow } from "../lib/types";
 
 const POSITIONS = ["", "PG", "SG", "SF", "PF", "C"];
 type Status = "all" | "fa" | "rostered";
@@ -22,6 +23,14 @@ const COLUMNS: { key: string; label: string; term: TermKey; hideSm?: boolean }[]
   { key: "luck_pg", label: "Luck", term: "luck", hideSm: true },
   { key: "ownership_pct", label: "Rostered", term: "rostered", hideSm: true },
 ];
+
+/** The note beside a name. On a phone the teammate part is left out: it pushed every number off the screen. */
+function playerNote(p: PlayerRow) {
+  const first = p.on_waivers ? "waivers" : p.flags.includes("new_team") ? "new team" : undefined;
+  const mates = teammateLabel(p.teammates);
+  if (!first && !mates) return undefined;
+  return <>{first}{mates && <span className="hide-sm">{first ? " · " : ""}{mates}</span>}</>;
+}
 
 export default function PlayersPage() {
   const { league, teamName, openPlayer } = useLeagueCtx();
@@ -98,8 +107,7 @@ export default function PlayersPage() {
                   <tr key={p.id} className="clickable" onClick={() => openPlayer(p.id)}>
                     <td className="n muted">{p.rank}</td>
                     <td><PlayerName name={p.name} injury={p.injury_status} onOpen={() => openPlayer(p.id)}
-                      sub={[p.on_waivers ? "waivers" : p.flags.includes("new_team") ? "new team" : undefined, teammateLabel(p.teammates)]
-                        .filter(Boolean).join(" · ") || undefined} /></td>
+                      sub={playerNote(p)} /></td>
                     <td className="hide-sm muted">{p.pro_team}</td>
                     <td className="hide-sm muted">{p.positions.join(", ")}</td>
                     {status !== "fa" && <td className="hide-sm">{p.fantasy_team_id ? teamName(p.fantasy_team_id) : <span className="muted">FA</span>}</td>}

@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -82,6 +83,15 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().origins(), allow_credentials=False,
                    allow_methods=["*"], allow_headers=["*"])
 app.add_middleware(LocalHostOnly)  # added last, so it runs first
+
+
+@app.exception_handler(RequestValidationError)
+async def refused(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """What's wrong with a request, without repeating what was sent: infinity or half an emoji can't be written back
+    as JSON, and it might be a password."""
+    plain = lambda v: v if isinstance(v, int) else str(v).encode("utf-8", "replace").decode()  # noqa: E731
+    detail = [{"type": e["type"], "loc": [plain(x) for x in e["loc"]], "msg": plain(e["msg"])} for e in exc.errors()]
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 @app.exception_handler(IntegrityError)

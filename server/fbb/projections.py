@@ -163,11 +163,11 @@ CLIMB_MINUTES_SHARE = 0.6
 # injury report comes back along the curve below.
 STATUS_GAMES = {"SUSPENSION": 3.0, "DOUBTFUL": 0.75, "QUESTIONABLE": 0.4}
 # An injured player comes back gradually. ESPN's return date is the first day he might play, not the day he does: 3% of
-# these players played in a game before it, 22% in the first game after it and 42% in the fifth. So the chance that he's
+# these players played in a game before it, 21% in the first game after it and 41% in the fifth. So the chance that he's
 # back by his team's k-th game, counted from the next one or from the first after the date, is 1 / (1 + exp(-x)):
 #   x = BACK_LEVEL's first number + its second x ln(k) + its third x ln(1 + team games missed in a row so far)
 #       + BACK_DATED when a date (or a note) puts games in between, or BACK_ONE_GAME / k after a single missed game
-# (and it never falls from one game to the next). Once back he plays at his usual availability. Fitted on 231 archived
+# (and it never falls from one game to the next). Once back he plays at his usual availability. Fitted on 203 archived
 # copies of ESPN's injury report, January 2024 to December 2026, and the games that followed: 15,000 listings of players
 # projected for 10+ minutes. With each season scored by the others' fit, the squared error on whether a listed-out player
 # plays each of his next ten games is 0.149, 0.162, 0.155 and 0.136, against 0.198, 0.196, 0.189 and 0.173 for a fixed
@@ -535,6 +535,8 @@ class ProjectionEngine:
         return float(k)
 
     def _fp(self, per_game: dict[str, float]) -> float:
+        if "REB" in per_game and "OREB" not in per_game:  # built from rates, which have rebounds in one number
+            per_game = split_rebounds(dict(per_game), OREB_SHARE)
         return self.fp_scoring.fantasy_points(per_game)
 
     def _weights(self, target: str, available: list[str]) -> dict[str, float]:
@@ -765,7 +767,7 @@ class ProjectionEngine:
             sd = math.sqrt(prior_var)
 
         self._feats[p.id] = pre["feats"] if pre["has_ml"] else None
-        tracked_fp, xfp_fp = xfp_per_game(xt, self.fp_scoring) if xt and xt.gp else (None, None)
+        tracked_fp, xfp_fp = xfp_per_game(xt, self.fp_scoring, share) if xt and xt.gp else (None, None)
         back_games, back_from = back[-1] if back and not games_missed else (0, 0)
         # A rookie already playing his projected minutes has no minutes dip left to come; one playing as
         # far below them as the dip goes still has all of it.
@@ -902,6 +904,9 @@ class ProjectionEngine:
             when = f"{_games(sure)} from now" if sure < games_left else "after the season"
             said = f"ESPN's return date is {back:%b} {back.day}, {when}."
         if status in STATUS_GAMES:
+            if status == "SUSPENSION" and ret_p is not None and ret_p >= first and not sure:
+                pr.games_out = 0.0  # a suspension has a set end, and this one's is before his team plays again
+                return f"Suspended until {back:%b} {back.day}, by his team's next game."
             pr.games_out = min(float(sure or STATUS_GAMES[status]), float(games_left))
             return said or f"ESPN status {status.title()}: about {STATUS_GAMES[status]:g} games missed."
         if status != "DAY_TO_DAY":
