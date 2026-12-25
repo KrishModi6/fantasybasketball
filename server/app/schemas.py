@@ -61,8 +61,11 @@ class ShareCodeIn(BaseModel):
     team_id: int | None = None  # the team whoever joins with this code will manage; None lets them pick
 
 
+MAX_CODE = 65_536  # characters in a league code
+
+
 class JoinCodeIn(BaseModel):
-    code: str = Field(min_length=8, max_length=65_536)
+    code: str = Field(min_length=8, max_length=MAX_CODE)
 
 
 class SharedLeague(BaseModel):

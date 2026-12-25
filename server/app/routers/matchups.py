@@ -49,7 +49,7 @@ def matchups(a: LeagueAnalysis = Depends(analysis), matchup_period: int | None =
             "home_proj": hm, "away_proj": am, "home_sd": hv ** 0.5, "away_sd": av ** 0.5,
             "home_cats": hc, "away_cats": ac,
             "home_score": m.home_score, "away_score": m.away_score,
-            "home_win_prob": mm.p_win(m.home_team_id, m.away_team_id, mp),
+            "home_win_prob": mm.matchup_odds(m.home_team_id, m.away_team_id, mp),
         })
     return {"weeks": weeks, "matchup_period": mp, "matchups": rows, "final": False, "results": [],
             "scoring": scoring}

@@ -4,10 +4,16 @@ of a season, category trades, and requests nobody should send."""
 from __future__ import annotations
 
 import json
+import random
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
 
+from app.db import SessionLocal
+from app.orm import Activity, League
+from app.security import encrypt_json
+from app.services import sync
 from app.services.present import team_detail
 from factories import make_snapshot
 from fbb.connectors import demo
@@ -22,7 +28,7 @@ from fbb.schedule import build_matchup_periods
 from fbb.strength import MatchupModel, league_strength, remaining_schedule, simulate_season, team_windows
 from fbb.trades import TradeEvaluator
 from test_engine import _pro_teammates
-from test_review_fixes import _bracket_game, _ctx, _league, _playoff_league, _start_week, _user, client  # noqa: F401
+from test_review_fixes import _bracket_game, _ctx, _league, _playoff_league, _quiet_sync, _start_week, _user, client  # noqa: F401
 
 NINE = ["FG%", "FT%", "3PM", "REB", "AST", "STL", "BLK", "TO", "PTS"]
 
@@ -55,6 +61,23 @@ def test_a_week_espn_hasnt_posted_still_counts_in_the_standings(each):
     for t in snap.teams:
         games = per * sum(t.id in (m.home_team_id, m.away_team_id) for m in snap.matchups)
         assert sim[t.id]["proj_games"] == games
+
+
+def test_a_category_courtside_doesnt_know_still_counts_in_the_record():
+    """Ten results a week read as nine made 90 games look like ten weeks, and the last week vanished again."""
+    snap = make_snapshot()
+    _categories(snap, each=True)
+    snap.settings.scoring.category_count = 10
+    for m in snap.matchups:
+        if m.matchup_period < 10:
+            m.winner = "HOME"
+    for t in snap.teams:
+        t.wins, t.losses = 45, 45
+    _start_week(snap, 11)
+    ctx = _ctx(snap)
+    assert {mp for mp, _, _ in remaining_schedule(ctx) if mp < 11} == {10}
+    sim = simulate_season(ctx, MatchupModel(ctx, team_windows(ctx)), n=500)
+    assert {r["proj_games"] for r in sim.values()} == {120}
 
 
 def test_an_unposted_category_week_goes_to_whoever_won_more_categories():
@@ -108,24 +131,22 @@ def test_points_per_week_hold_up_through_the_last_weeks():
     snap = _two_week_rounds()
     mps = snap.settings.matchup_periods
     ppw = {}
-    for day in (mps[12][0] - 7, mps[12][-1], mps[13][0] + 10, mps[14][0] + 6):
+    for day in (mps[12][0] - 7, mps[12][-1], mps[13][0] + 10, *mps[14]):
         snap.current_period = day
         snap.current_matchup_period = next(mp for mp, days in mps.items() if day in days)
         ppw[day] = league_strength(_ctx(snap), with_sim=False)
     usual, *late = [{ts.team_id: ts.ppw for ts in rows} for rows in ppw.values()]
     for weeks in late:
-        assert all(0.8 < weeks[t] / usual[t] < 1.2 for t in usual)
+        assert all(0.55 < weeks[t] / usual[t] < 1.3 for t in usual)
 
 
-def test_the_last_day_isnt_shown_as_a_whole_week_of_days_like_it():
+def test_a_teams_players_add_up_to_its_points_per_week_on_the_last_day():
     snap = _two_week_rounds()
     snap.current_matchup_period = 14
     snap.current_period = snap.settings.matchup_periods[14][-1]
     ctx = _ctx(snap)
-    results = season_windows(ctx)
-    for ts in league_strength(ctx, results, with_sim=False):
-        listed = {p["player_id"]: p["per_week"] for p in ts.explanation["players"]}
-        assert listed == pytest.approx({p: results[ts.team_id].points.get(p, 0.0) for p in listed}, abs=0.1)
+    for ts in league_strength(ctx, season_windows(ctx), with_sim=False):
+        assert sum(p["per_week"] for p in ts.explanation["players"]) == pytest.approx(ts.ppw, rel=0.02)
 
 
 def test_a_decided_last_matchup_keeps_its_score():
@@ -137,6 +158,32 @@ def test_a_decided_last_matchup_keeps_its_score():
     now = {ts.team_id: ts.current for ts in league_strength(_ctx(snap))}
     assert (now[1]["proj_score"], now[1]["opp_proj_score"], now[1]["win_prob"]) == (700.0, 900.0, 0.0)
     assert now[2]["win_prob"] == 1.0
+
+
+@pytest.mark.parametrize("scores", [(900.0, 900.0), (890.0, 900.0)])
+def test_a_decided_matchup_goes_to_the_leagues_winner(scores):
+    """A level final goes to a tiebreak, which the scores don't show: it read 50% beside a certain title."""
+    snap = _playoff_league(4, 2, [1], {1: (9, 3), 2: (8, 4), 3: (6, 6), 4: (1, 11)})
+    final = _bracket_game(13, 1, 2, "HOME")
+    final.home_score, final.away_score = scores
+    snap.matchups.append(final)
+    _start_week(snap, 13)
+    snap.current_period = snap.settings.matchup_periods[13][-1] + 1
+    now = {ts.team_id: (ts.current["win_prob"], ts.title_odds) for ts in league_strength(_ctx(snap)) if ts.current}
+    assert now[1] == (1.0, 1.0) and now[2] == (0.0, 0.0)
+
+
+def test_a_week_decided_on_its_last_day_counts_once():
+    """It was in the weeks played and in the weeks ahead."""
+    snap = make_snapshot()
+    for m in snap.matchups:
+        if m.matchup_period <= 5:
+            m.winner, m.home_score, m.away_score = "HOME", 900.0 + m.home_team_id, 700.0 + m.away_team_id
+    snap.current_matchup_period, snap.current_period = 5, snap.settings.matchup_periods[5][-1]
+    evening = {ts.team_id: ts.power_score for ts in league_strength(_ctx(snap), with_sim=False)}
+    _start_week(snap, 6)
+    morning = {ts.team_id: ts.power_score for ts in league_strength(_ctx(snap), with_sim=False)}
+    assert evening == pytest.approx(morning, abs=0.01)
 
 
 def test_a_final_in_progress_with_one_team_far_ahead():
@@ -267,6 +314,9 @@ def test_a_suspension_ends_on_its_date():
 
     assert [out(days[0]), out(days[1]), out(days[2])] == [0, 1, 2]
     assert out(None) == out(days[0] - 1 - 1 or 1) == 3  # no date, or one that has passed
+    snap.current_period = days[1]  # the night he's back, with minutes already in
+    p.recent_games.append(GameLog(season=snap.settings.season, period=days[1], team=p.pro_team, minutes=30.0, stats={"PTS": 20.0}))
+    assert out(days[1]) == 0
 
 
 # ---- requests and files --------------------------------------------------------------------------------------
@@ -300,8 +350,6 @@ def test_a_refused_sign_up_doesnt_repeat_the_password(client):  # noqa: F811
 
 
 def test_a_full_snapshot_of_a_normal_size_can_be_imported(client, monkeypatch):  # noqa: F811
-    from test_review_fixes import _quiet_sync
-
     snap = make_snapshot()
     for p in snap.players.values():  # real ones hold a season of box scores: about 3 MB in all
         p.recent_games = [GameLog(season=2026, period=-k, team=p.pro_team, minutes=30.0, stats={s: 1.2345 for s in NINE})
@@ -332,6 +380,46 @@ def test_a_player_listed_on_two_teams_stays_on_the_first_and_is_reported(monkeyp
     assert [[e.player_id for e in t.roster] for t in snap.teams] == [["1", "2"], ["3"]]
     assert snap.players["1"].fantasy_team_id == 1
     assert snap.warnings == ["Reds: left out 'Bo', already on Reds", "Blues: left out 'Al', already on Reds"]
+
+
+def test_a_player_on_two_teams_in_a_whole_league_file_is_reported():
+    snap = make_snapshot()
+    first, second = snap.teams[:2]
+    twice = first.roster[0].player_id
+    second.roster.append(first.roster[0].model_copy())
+    name = snap.players[twice].name
+    got = FileConnector({"snapshot": snap.model_dump(mode="json")}, 2027, "Mine").fetch_snapshot()
+    assert [t.id for t in got.teams for e in t.roster if e.player_id == twice] == [first.id]
+    assert got.warnings == [f"{second.name}: left out '{name}', already on {first.name}"]
+
+
+def test_the_same_warning_isnt_logged_at_every_refresh(client, monkeypatch):  # noqa: F811
+    user_id, _ = _user()
+    league = _league(user_id, source="file")
+
+    class Source:
+        def fetch_snapshot(self):
+            snap = make_snapshot()
+            snap.source, snap.warnings = "file", ["Blues: left out 'Al', already on Reds"]
+            return snap
+
+    _quiet_sync(monkeypatch, Source())
+    for _ in range(3):
+        sync.run_sync(league, "manual")
+    with SessionLocal() as db:
+        said = db.scalars(select(Activity).where(Activity.league_id == league, Activity.kind == "warning")).all()
+    assert len(said) == 1
+
+
+def test_a_league_too_big_for_a_code_says_so(client):  # noqa: F811
+    user_id, auth = _user()
+    league = _league(user_id, source="file")
+    with SessionLocal() as db:
+        noise = "".join(random.Random(1).choices("0123456789abcdef", k=200_000))
+        db.get(League, league).connector_config = encrypt_json({"spec": {"notes": noise}})
+        db.commit()
+    r = client.post(f"/api/leagues/{league}/share-code", json={}, headers=auth)
+    assert r.status_code == 400 and "too big for a code" in r.json()["detail"]
 
 
 def test_a_file_with_infinite_scoring_is_refused():

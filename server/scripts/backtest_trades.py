@@ -167,7 +167,8 @@ def run_league(season: B.Season, league: int, trades: int = TRADES) -> list[dict
                     "season": season.season, "league": league, "mp": mp, "size": f"{len(give)}-{len(get)}",
                     "weeks": len(ctx.days) / 7, "before": s.before_ros, "pred": s.delta_ros, "pct": s.delta_pct,
                     "real": float(real.sum()), "p_gain": getattr(s, "p_gain", None), "grade": getattr(s, "grade", None),
-                    "sd": s.delta_sd_per_week * len(ctx.days) / 7, "moved": moved})
+                    "sd": s.delta_sd_per_week * (len(ctx.days) / 7 if ctx.is_points else max(len(ev.yard().mps), 1)),
+                    "moved": moved})
     return rows
 
 

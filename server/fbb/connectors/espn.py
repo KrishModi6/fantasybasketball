@@ -407,7 +407,7 @@ def parse_settings(data: dict, season: int) -> LeagueSettings:
     else:
         # H2H_CATEGORY counts every category as a win, loss or tie; H2H_MOST_CATEGORIES is one result a week.
         scoring = ScoringSettings(kind="categories", categories=[key for key, _ in known], points={},
-                                  each_category=stype == "H2H_CATEGORY")
+                                  each_category=stype == "H2H_CATEGORY", category_count=len(items))
         scored = scoring.categories
     unsupported = _unsupported(stype, scored, sum(1 for it in items if it.get("statId") not in ESPN_STAT_IDS))
     slots_raw = (s.get("rosterSettings") or {}).get("lineupSlotCounts", {})

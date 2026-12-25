@@ -159,7 +159,8 @@ def _store(db, league: League, snap: LeagueSnapshot, reason: str) -> None:
     for pid, name, old, new in _injury_changes(prev, snap):
         _log(db, league_id, "injury", f"{name}: {old.replace('_', ' ').title()} → {new.replace('_', ' ').title()}",
              {"player_id": pid, "from": old, "to": new})
-    for w in snap.warnings[:20]:
+    said = set(prev.warnings) if prev else set()  # a file says the same at every refresh
+    for w in [w for w in snap.warnings if w not in said][:20]:
         _log(db, league_id, "warning", w)
     moves = roster_moves(prev, snap) if league.source in MOVE_SOURCES else []
     for move in moves:

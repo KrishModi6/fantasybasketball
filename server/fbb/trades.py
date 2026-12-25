@@ -164,6 +164,8 @@ class TradeSide:
     # The same trade on the season numbers ESPN shows (SeenContext); None in a category league.
     seen_delta_pct: float | None = None
     seen_delta_per_week: float | None = None
+    seen_before_ros: float | None = None
+    seen_after_ros: float | None = None
 
 
 def apply_trade(ctx: AnalysisContext, team_id: int, gives: list[str], receives: list[str], pool: list[str] | None = None,
@@ -550,6 +552,7 @@ class TradeEvaluator:
             seen_sides, _ = seen._trade_sides(teams, sends, receives)
             for side, s in zip(sides, seen_sides):
                 side.seen_delta_pct, side.seen_delta_per_week = s.delta_pct, s.delta_per_week
+                side.seen_before_ros, side.seen_after_ros = s.before_ros, s.after_ros
 
         if with_sim:
             base = self.base_sim()
@@ -712,6 +715,7 @@ _REVERSED = {"gained": "lost", "lost": "gained", "improved": "weakened", "weaken
 def _reversed_side(s: TradeSide, ctx: AnalysisContext) -> TradeSide:
     """One team's side of a trade read the other way round: what undoing it costs is what it gave."""
     pct = _change_pct(s.before_ros - s.after_ros, s.after_ros)
+    seen_pct = None if s.seen_delta_pct is None else _change_pct(s.seen_before_ros - s.seen_after_ros, s.seen_after_ros)
     return judge(replace(
         s, gives=s.receives, receives=s.gives, incoming=s.outgoing, outgoing=s.incoming, before_ros=s.after_ros, after_ros=s.before_ros,
         delta_ros=-s.delta_ros, delta_pct=pct, delta_per_week=-s.delta_per_week,
@@ -723,9 +727,7 @@ def _reversed_side(s: TradeSide, ctx: AnalysisContext) -> TradeSide:
         stats=[{**r, "delta_per_week": -r["delta_per_week"]} for r in s.stats],
         categories=[{**c, "before": c["after"], "after": c["before"], "delta": -c["delta"], "change": _REVERSED[c["change"]],
                      "before_total": c["after_total"], "after_total": c["before_total"]} for c in s.categories],
-        # x of the roster before is -x/(1+x) of the roster after
-        seen_delta_pct=None if s.seen_delta_pct is None else (
-            -s.seen_delta_pct / (1 + s.seen_delta_pct) if s.seen_delta_pct > -1 else 0.0),
+        seen_delta_pct=seen_pct, seen_before_ros=s.seen_after_ros, seen_after_ros=s.seen_before_ros,
         seen_delta_per_week=None if s.seen_delta_per_week is None else -s.seen_delta_per_week,
     ), ctx)
 
