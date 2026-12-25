@@ -85,6 +85,7 @@ async function importData(from, to) {
 
 /** Has Windows write a file out now, so a power cut can't leave the leagues' name on a file without them in it. */
 async function flush(file) {
+  await fsp.chmod(file, 0o600); // a copy of a read-only file is read-only too
   const handle = await fsp.open(file, "r+");
   try {
     await handle.sync();
