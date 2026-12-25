@@ -1,0 +1,41 @@
+#!/bin/sh
+# Stops a commit that would publish something private: login caches, key files, API keys, email addresses.
+#
+# The repository is public. On 22 October 2026 an automatic commit took in Wrangler's login cache, with the
+# owner's email and Cloudflare account ID, because nothing looked at what was being committed. This does.
+#
+# Turn it on for this clone and all its worktrees:  sh .githooks/install.sh
+# If it stops something that is fine to publish:    git commit --no-verify
+LC_ALL=C
+export LC_ALL
+bad=""
+nl='
+'
+add() { bad="$bad  $1$nl"; }
+
+# Files that hold logins or keys, whatever is in them.
+files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)
+hits=$(printf '%s\n' "$files" | grep -iE '(^|/)(\.wrangler|\.aws|\.ssh|\.courtside-publisher)/|(^|/)\.env(\.[^/]*)?$|(^|/)(\.npmrc|\.pypirc|\.netrc|\.dev\.vars|id_rsa|id_ed25519|credentials|ai-config\.json|wrangler-account\.json)$|\.(pem|p12|pfx|key)$' |
+  grep -viE '\.env\.(example|sample|template)$')
+[ -n "$hits" ] && add "Login or key files: $(printf '%s' "$hits" | tr '\n' ' ')"
+
+# Added lines, except in lock files. Only the file name is printed, never the value.
+scan() { # $1 what it is, $2 pattern to find, $3 pattern that is fine
+  for f in $(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR -G"$2" -- . ':(exclude)*package-lock.json' | tr ' ' '?'); do
+    if git diff --cached -U0 --no-color --no-ext-diff -- "$f" | grep -E '^\+' | grep -vE '^\+\+\+ ' | grep -oE "$2" | grep -qvE "$3"; then
+      add "$1 in $f"
+    fi
+  done
+}
+scan "An email address" '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}' \
+  '@((.*\.)?example\.(com|org|net)|users\.noreply\.github\.com|.*\.(test|example|invalid)|(nba|github)\.com|courtside\.app)$|^git@'
+scan "An API key" 'sk-[A-Za-z0-9_-]{24,}|(AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' \
+  '^$'
+
+[ -z "$bad" ] && exit 0
+{
+  echo "Commit stopped: this repository is public, and the commit holds something private."
+  printf '%s' "$bad"
+  echo "Take it out (git restore --staged <file>, and add it to .gitignore), or commit with --no-verify if it is fine."
+} >&2
+exit 1
