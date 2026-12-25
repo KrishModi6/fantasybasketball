@@ -211,7 +211,7 @@ The Worker's D1 counters show no calls so far today, so the figures below use an
 results. That comes to about 20,000 input and 1,200 output tokens per question. Prompt caching would
 cut the input cost, but these figures leave it out to stay conservative.
 
-| Model and route | $/M input | $/M output | Per question | 720 questions/month* | Worst day at 6,000 calls (the Worker's cap then; 1,500 since 7.4.2) |
+| Model and route | $/M input | $/M output | Per question | 720 questions/month* | Worst day at the Worker's 6,000-call cap |
 |---|---|---|---|---|---|
 | GPT-6 Luna, OpenAI direct (**today**) | 0.10 | 0.50 | $0.0026 | $1.90 | ~$5 |
 | GPT-6 Luna on Bedrock (`us.` profile) | 0.11 | 0.55 | $0.0029 | $2.10 | ~$6 |
