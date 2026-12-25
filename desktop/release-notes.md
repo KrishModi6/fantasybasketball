@@ -1,6 +1,11 @@
 Courtside runs on your computer: projections, power rankings, matchup simulations, trade analysis and the AI assistant. Nothing to host and no account to make.
 
-## What's new in 7.4.0
+## What's new in 7.4.1
+
+- **The Windows installer no longer vanishes on the first try.** On some computers it closed by itself a second or two after starting, before installing anything. In our tests that hit 12 of 80 first installs of 7.4.0, and none of 160 with the fix. Updates from inside the app weren't affected.
+- **Windows can tell what Courtside is.** The engine that runs behind the app had no name, version or publisher in Windows, which can make virus scanners suspicious. Now it has all three, and Microsoft Defender scans every new version before it's released.
+
+## In 7.4.0
 
 - **Projections account for who is out.** When a teammate sits, his minutes now go mostly to players at his position, and more to small roles than to big ones. Over 57,705 real games, players with 20 to 30% of their team missing had scored 8% more than the old projection said. Now the gap is under 1%.
 - **Injured players come back gradually.** ESPN's return date is the first day a player might be back, and Courtside used to count him as back that day. In real injury reports since January 2024, players listed Out played the first game after that date 22% of the time and the fifth 42%. Now his chance of being back grows game by game, in his projection, your matchup odds and every trade.
