@@ -133,6 +133,11 @@ class FileConnector(LeagueConnector):
                 if not pid or pid not in base.players:
                     warnings.append(f"{t['name']}: couldn't match '{entry.get('name')}'")
                     continue
+                holder = base.players[pid].fantasy_team_id
+                if holder is not None:  # a player has one team, and the first in the file keeps him
+                    first = teams[holder - 1].name if holder < i else ft.name
+                    warnings.append(f"{t['name']}: left out '{entry['name']}', already on {first}")
+                    continue
                 slot = entry.get("slot", "BE")
                 ft.roster.append(RosterEntry(player_id=pid, slot=slot if slot in SLOT_CODE_TO_ESPN else "BE"))
                 base.players[pid].fantasy_team_id = i

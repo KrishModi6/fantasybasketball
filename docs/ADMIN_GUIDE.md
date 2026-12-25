@@ -119,5 +119,5 @@ Every member can vote fair or not fair on the trades that went through: real tra
 - ESPN cookies and Flaim tokens are Fernet-encrypted at rest and never returned by the API.
 - League data is visible only to members. Non-members get `404`, so league IDs can't be probed.
 - Invite codes are 8 characters from a 32-symbol alphabet (~10¹² combinations), expire (30 days by default), and can be revoked or use-limited.
-- Uploads are capped at 2 MB and parsed as data only.
+- Uploads are capped at 8 MB and parsed as data only.
 - The desktop app runs with context isolation, sandboxing and no Node integration. It serves only its bundled files and opens external links in the system browser.

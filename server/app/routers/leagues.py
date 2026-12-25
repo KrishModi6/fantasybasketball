@@ -38,7 +38,7 @@ from ..services.analysis import invalidate, latest_snapshot_row, pack_snapshot, 
 from ..services.sync import claimed_by_another, retry_at, run_sync
 
 router = APIRouter(prefix="/api", tags=["leagues"])
-MAX_UPLOAD = 2 * 1024 * 1024
+MAX_UPLOAD = 8 * 1024 * 1024  # a full snapshot is about 3 MB
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -172,7 +172,7 @@ async def import_league(file: UploadFile = File(...), name: str = Form("Imported
                         user: User = Depends(current_user), db: Session = Depends(get_db)):
     content = await file.read(MAX_UPLOAD + 1)
     if len(content) > MAX_UPLOAD:
-        raise HTTPException(413, "File too large (2 MB max)")
+        raise HTTPException(413, "File too large (8 MB max)")
     try:
         spec = parse_upload(file.filename or "upload", content)
     except ConnectorError as exc:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -173,7 +174,8 @@ async def post_trade(body: TradePostIn, m: Membership = Depends(membership), a: 
 
 
 @router.delete("/board/{post_id}", status_code=204)
-def delete_post(post_id: int, m: Membership = Depends(membership), db: Session = Depends(get_db)):
+def delete_post(post_id: Annotated[int, Path(ge=1, le=2**63 - 1)], m: Membership = Depends(membership),
+                db: Session = Depends(get_db)):
     post = db.get(TradePost, post_id)
     if post is None or post.league_id != m.league.id:
         raise HTTPException(404, "Not found")

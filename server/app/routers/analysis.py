@@ -182,7 +182,7 @@ def news(a: LeagueAnalysis = Depends(analysis)):
 
 
 @router.get("/activity")
-def activity(m: Membership = Depends(membership), db: Session = Depends(get_db), limit: int = Query(40, le=200)):
+def activity(m: Membership = Depends(membership), db: Session = Depends(get_db), limit: int = Query(40, ge=1, le=200)):
     rows = db.scalars(select(Activity).where(Activity.league_id == m.league.id)
                       .order_by(Activity.created_at.desc()).limit(limit)).all()
     return [{"id": r.id, "kind": r.kind, "message": r.message, "payload": r.payload,

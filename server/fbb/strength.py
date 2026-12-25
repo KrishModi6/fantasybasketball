@@ -116,14 +116,15 @@ class MatchupModel:
     def __init__(self, ctx: AnalysisContext, results: dict[int, WindowResult]):
         self.ctx = ctx
         self.results = results
-        # Points or category stats already accrued in an undecided matchup period.
+        # Points or category stats already scored in the current matchup, and in an earlier one still undecided.
         self.partial: dict[tuple[int, int], float] = {}
         self.partial_stats: dict[tuple[int, int], dict[str, float]] = {}
         self.scale = None if ctx.is_points else CategoryScale(ctx.scoring.categories)
         self._weeks: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         cur = ctx.s.current_matchup_period
         for m in ctx.s.matchups:
-            if m.matchup_period <= cur and m.winner == "UNDECIDED":
+            # The current one counts even once it's decided: after the season ESPN may leave the last matchup current.
+            if m.matchup_period <= cur and (m.winner == "UNDECIDED" or m.matchup_period == cur):
                 if ctx.is_points:
                     self.partial[(m.home_team_id, m.matchup_period)] = m.home_score
                     if m.away_team_id is not None:
@@ -310,7 +311,8 @@ def remaining_schedule(ctx: AnalysisContext) -> list[tuple[int, int, int]]:
     if scheduled:
         games = [(m.matchup_period, m.home_team_id, m.away_team_id) for m in scheduled
                  if m.matchup_period >= cur and m.winner == "UNDECIDED"]
-        short = {t.id: -(t.wins + t.losses + t.ties) for t in ctx.s.teams}
+        per_week = len(ctx.scoring.categories) if ctx.scoring.each_category else 1  # results a week adds to a record
+        short = {t.id: -((t.wins + t.losses + t.ties) // max(per_week, 1)) for t in ctx.s.teams}
         for m in scheduled:
             short[m.home_team_id] = short.get(m.home_team_id, 0) + 1
             short[m.away_team_id] = short.get(m.away_team_id, 0) + 1
@@ -628,12 +630,14 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     ids = [t.id for t in ctx.s.teams]
 
     def week_len(mp: int) -> float:
-        return max(1.0, len(ctx.s.settings.matchup_periods.get(mp, [])) / 7)
+        return max(1.0, len(ctx.matchup_days(mp)) / 7)
 
-    # Points per week over full future regular-season weeks (normalised to 7 days).
+    # Points per week over full weeks still to come (normalised to 7 days): the regular season's, then the playoffs'.
+    # Only in the season's last matchup is there nothing but the rest of the current one.
+    full = [mp for mp in future_reg if mp > cur] or future_reg
     ppw = {}
     for tid in ids:
-        vals = [results[tid].by_mp.get(mp, [0, 0])[0] / week_len(mp) for mp in future_reg]
+        vals = [results[tid].by_mp.get(mp, [0, 0])[0] / week_len(mp) for mp in full]
         ppw[tid] = float(np.mean(vals)) if vals else 0.0
     league_avg = float(np.mean(list(ppw.values()))) if ppw else 0.0
 
@@ -770,7 +774,7 @@ def _strengths(ctx: AnalysisContext, ts: TeamStrength, teams: int) -> tuple[list
 def explain_team(ctx: AnalysisContext, team_id: int, results: dict[int, WindowResult], yard: AllPlay | None) -> dict:
     res = results[team_id]
     n_days = max(1, len(ctx.days))
-    weeks = n_days / 7
+    weeks = max(1.0, n_days / 7)
     scoring = ctx.scoring
     ex: dict = {}
     # Stat breakdown (points leagues): weekly fantasy points from each scoring stat vs league average.

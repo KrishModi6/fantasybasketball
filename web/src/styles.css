@@ -1705,6 +1705,12 @@ table.data th button.sort:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* Zoomed in, the desktop app's bar shares its width with the window buttons, so its labels go sooner. */
+@media (max-width: 860px) {
+  :root[data-platform] .topbar .hide-sm {
+    display: none;
+  }
+}
 @media (max-width: 760px) {
   .cols-2 {
     grid-template-columns: minmax(0, 1fr);
