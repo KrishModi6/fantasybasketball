@@ -646,7 +646,8 @@ export interface OddsHistory {
   start: string | null; // midnight (US Eastern) of the week's first day
   end: string | null; // ...and after its last
   points: OddsPoint[];
-  days: { period: number; date: string | null; odds: OddsPoint | null }[];
+  // after_tip: with no odds saved before a day's games, the first saved once they'd started (if any)
+  days: { period: number; date: string | null; odds: OddsPoint | null; after_tip?: OddsPoint | null }[];
   result: { a_score: number; b_score: number; winner: "A" | "B" | "TIE" } | null;
 }
 

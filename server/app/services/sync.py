@@ -17,6 +17,7 @@ from fbb.enrich import enrich_players, fetch_missing_bios
 from fbb.xfp import attach_tracking
 from fbb.models import LeagueSnapshot, ScoringSettings
 from fbb.projections import ProjectionEngine
+from fbb.schedule import GAME_LENGTH
 
 from ..config import get_settings
 from ..db import SessionLocal
@@ -45,6 +46,14 @@ DATA_VERSION = 4
 RETRY_FIRST = timedelta(minutes=5)
 INTERRUPTED = "The last refresh was cut off before it finished."
 _failures: dict[str, tuple[int, datetime]] = {}  # league id -> (failed refreshes in a row, next automatic try)
+# While a day's games are on, the engine refreshes this often itself, as the page does (LIVE_STALE_MS in
+# web/src/lib/realtime.ts). Before, only an open page that was on screen did: with Courtside minimized or
+# behind another window, scores and the odds chart waited for the hourly refresh in the middle of the games.
+LIVE_INTERVAL = timedelta(minutes=3)
+# One refresh in the last 15 minutes before a day's first tip-off, so the odds going into each day's games
+# (Matchups, win chance by day) are saved fresh, with late scratches, and not up to an hour before.
+BEFORE_TIP = timedelta(minutes=15)
+_tips: dict[str, tuple[int, list[tuple[datetime, datetime]]]] = {}  # league id -> (snapshot id, each day's tip-offs)
 
 
 def retry_at(league_id: str) -> datetime | None:
@@ -282,10 +291,45 @@ def _record_projection_history(db, league_id: str, snap: LeagueSnapshot) -> None
                                  injury_status=snap.players[pid].injury_status or "ACTIVE"))
 
 
+def _game_times(db, league_id: str) -> list[tuple[datetime, datetime]]:
+    """The first and last tip-off of every day in the league's latest snapshot. Every day, not just the one the
+    snapshot is on: a league refreshed once a day is still on yesterday when tonight's games start. Read once
+    and kept until a newer snapshot arrives, because the scheduler asks every minute."""
+    sid = db.scalar(select(Snapshot.id).where(Snapshot.league_id == league_id)
+                    .order_by(Snapshot.created_at.desc(), Snapshot.id.desc()).limit(1))
+    if sid is None:
+        return []
+    hit = _tips.get(league_id)
+    if hit is not None and hit[0] == sid:
+        return hit[1]
+    try:
+        tips = unpack_snapshot(db.get(Snapshot, sid).data).schedule.tipoffs.values()
+        days = [tuple(t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in day) for day in tips]
+    except Exception:  # noqa: BLE001 - one unreadable snapshot must not stop every league's refreshes
+        log.exception("couldn't read the tip-off times of %s", league_id)
+        days = []  # the league's usual interval still applies
+    _tips[league_id] = (sid, days)
+    return days
+
+
+def _games_due(db, league: League, now: datetime, last: datetime) -> bool:
+    """Due because of a day's games: every LIVE_INTERVAL while they're on, and once in the BEFORE_TIP
+    minutes before the first tip-off. Demo and imported leagues have no live scores to fetch."""
+    if league.source in ("demo", "file"):
+        return False
+    for first, latest in _game_times(db, league.id):
+        if first <= now <= latest + GAME_LENGTH:
+            return now - last >= LIVE_INTERVAL
+        if first - BEFORE_TIP <= now < first:
+            return last < first - BEFORE_TIP
+    return False
+
+
 def due_leagues(now: datetime | None = None, outdated: bool = False) -> list[str]:
-    """Leagues to refresh: those whose sync interval has passed, those whose last refresh failed and whose
-    retry time has come, and with ``outdated`` (the first check after the app starts) those whose latest
-    snapshot is older than DATA_VERSION or whose last refresh failed or was cut off before the app closed."""
+    """Leagues to refresh: those whose sync interval has passed, those whose day's games are on or about to
+    start (_games_due), those whose last refresh failed and whose retry time has come, and with ``outdated``
+    (the first check after the app starts) those whose latest snapshot is older than DATA_VERSION or whose
+    last refresh failed or was cut off before the app closed."""
     now = now or datetime.now(timezone.utc)
     db = SessionLocal()
     try:
@@ -306,6 +350,8 @@ def due_leagues(now: datetime | None = None, outdated: bool = False) -> list[str
             if last is not None and last.tzinfo is None:
                 last = last.replace(tzinfo=timezone.utc)
             if last is None or now - last >= interval:
+                out.append(lg.id)
+            elif _games_due(db, lg, now, last):
                 out.append(lg.id)
             elif outdated:
                 row = latest_snapshot_row(db, lg.id)

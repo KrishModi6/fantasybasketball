@@ -249,7 +249,10 @@ export function OddsByDay({ data, aName, bName, now }: {
 }) {
   if (!data.scheduled || data.days.length === 0) return null;
   const score = (v: number) => (data.scoring === "points" ? fmt1(v) : fmt0(v));
-  const note = "The odds going into each day's games, as Courtside had them when it refreshed your league.";
+  let note = "The odds going into each day's games, as Courtside had them when it refreshed your league.";
+  if (data.days.some((d) => !d.odds)) {
+    note += " Courtside refreshes only while it's open, so a day it wasn't open before tip-off has none.";
+  }
   if (data.points.length === 0) {
     return (
       <Panel title="Win chance by day" note={note}>
@@ -266,7 +269,11 @@ export function OddsByDay({ data, aName, bName, now }: {
     const o = d.odds;
     const day = d.date ? shortDate(d.date, true) : `Day ${d.period}`;
     if (!o) {
-      rows.push({ key: String(d.period), day, a: "–", b: "–", change: null, score: "", saved: "Not refreshed" });
+      // Odds taken once the games had started aren't the odds going into them, so the row stays empty, but
+      // it says Courtside did refresh that day (opened after tip-off) instead of "Not refreshed".
+      const late = d.after_tip;
+      rows.push({ key: String(d.period), day, a: "–", b: "–", change: null, score: "",
+        saved: late ? `After tip-off (first: ${dayTime(late.at)})` : "Not refreshed" });
       continue;
     }
     rows.push({ key: String(d.period), day, a: pct(o.a_win), b: pct(o.b_win), change: prev == null ? null : o.a_win - prev,

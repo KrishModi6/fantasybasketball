@@ -117,16 +117,41 @@ def test_teams_that_dont_meet_that_week_have_nothing_saved():
     assert not h["scheduled"] and h["points"] == [] and h["days"] == []
 
 
-def test_a_quick_second_refresh_replaces_the_first_unless_the_games_started_in_between():
+def _times(league_id: str) -> list[time]:
+    return sorted({_aware(r.recorded_at).astimezone(EASTERN).time() for r in _rows(league_id)})
+
+
+def test_refreshes_every_few_minutes_keep_about_one_reading_every_10_minutes():
+    # Each refresh used to replace any reading from the last 10 minutes, so a run of refreshes 3 to 7 minutes
+    # apart kept only its last: Friday's 8:00, 8:05, 8:12 and 8:15 PM odds were all gone by 8:22.
     league_id = _league(_user()[0])
-    _record(league_id, _week(2, 1, time(18, 40)))
-    _record(league_id, _week(2, 1, time(18, 48)))  # 8 minutes later: replaces it
-    assert len(_rows(league_id)) == 2
-    _record(league_id, _week(2, 1, time(19, 5)))  # after the first tip-off (19:00 without a schedule time)
-    rows = _rows(league_id)
-    assert len(rows) == 4  # the 18:48 odds stay: they are that day's odds going in
-    times = {_aware(r.recorded_at).astimezone(EASTERN).time() for r in rows}
-    assert times == {time(18, 48), time(19, 5)}
+    for minute in (20, 23, 26, 29, 32, 35):  # during the games (19:00 without a schedule time)
+        _record(league_id, _week(2, 1, time(19, minute)))
+    assert _times(league_id) == [time(19, 20), time(19, 32), time(19, 35)]
+    assert len(_rows(league_id)) == 6  # both matchups each time
+
+
+def test_the_odds_going_into_the_games_are_never_replaced_by_odds_during_them():
+    league_id = _league(_user()[0])
+    for at in (time(18, 50), time(18, 55), time(19, 5)):  # the first tip-off is 19:00 without a schedule time
+        _record(league_id, _week(2, 1, at))
+    assert _times(league_id) == [time(18, 50), time(18, 55), time(19, 5)]  # 18:55 stays: that day's odds going in
+    snap = _week(2, 1, time(19, 5))
+    pair = next(m for m in snap.matchups if m.matchup_period == 2)
+    going_in = _history(league_id, 2, pair.home_team_id, pair.away_team_id)["days"][1]["odds"]
+    assert _aware(datetime.fromisoformat(going_in["at"])).astimezone(EASTERN).time() == time(18, 55)
+
+
+def test_a_day_first_refreshed_after_tip_off_says_so():
+    league_id = _league(_user()[0])
+    _record(league_id, _week(2, 0, time(10)))  # day 1, before its games
+    late = _week(2, 2, time(20, 30))  # Courtside closed for day 2, opened during day 3's games
+    _record(league_id, late)
+    pair = next(m for m in late.matchups if m.matchup_period == 2)
+    first, closed, opened = _history(league_id, 2, pair.home_team_id, pair.away_team_id)["days"]
+    assert first["odds"] is not None and first["after_tip"] is None
+    assert closed["odds"] is None and closed["after_tip"] is None
+    assert opened["odds"] is None and opened["after_tip"]["period"] == late.current_period
 
 
 def test_a_finished_week_shows_every_day_and_the_result():

@@ -437,6 +437,60 @@ def test_a_refresh_cut_off_when_the_app_closed_is_tried_again_when_it_opens(clie
     assert league_id not in sync.due_leagues()  # later checks wait for the schedule, as before
 
 
+def test_the_engine_refreshes_during_games_and_just_before_them_with_no_page_looking(client):
+    # Only a page on screen used to refresh every few minutes during games: with Courtside minimized or
+    # covered, the hourly schedule left 8:22 to 9:05 PM without a refresh in the middle of Friday's games.
+    user_id, _ = _user()
+    snap = make_snapshot()
+    tip = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2)
+    snap.schedule.tipoffs = {snap.current_period: (tip, tip + timedelta(hours=2))}  # first and last tip-off
+    league_id = _league(user_id, source="espn", snap=snap)
+
+    def synced(at: datetime) -> None:
+        with SessionLocal() as db:
+            league = db.get(League, league_id)
+            league.sync_interval_hours = 24.0  # so only the games make it due
+            league.last_synced_at = at
+            db.commit()
+
+    synced(tip - timedelta(hours=3))
+    assert league_id not in sync.due_leagues(tip - timedelta(minutes=20))
+    assert league_id in sync.due_leagues(tip - timedelta(minutes=14))  # the odds going into the games
+    synced(tip - timedelta(minutes=10))
+    assert league_id not in sync.due_leagues(tip - timedelta(minutes=1))  # once is enough before tip-off
+    assert league_id in sync.due_leagues(tip + timedelta(minutes=1))  # the games are on
+    synced(tip + timedelta(hours=1))
+    assert league_id not in sync.due_leagues(tip + timedelta(hours=1, minutes=2))
+    assert league_id in sync.due_leagues(tip + timedelta(hours=1, minutes=3))
+    # Every 3 minutes until the last game should be over (its tip-off plus 3 hours), then the league's interval.
+    synced(tip + timedelta(hours=4, minutes=55))
+    assert league_id in sync.due_leagues(tip + timedelta(hours=4, minutes=59))
+    synced(tip + timedelta(hours=5))
+    assert league_id not in sync.due_leagues(tip + timedelta(hours=5, minutes=10))
+
+
+def test_a_league_still_on_yesterday_is_refreshed_before_tonights_games(client):
+    # A league can refresh as rarely as every 48 hours, so its newest snapshot may be on yesterday. Looking only
+    # at that day's games would miss tonight's altogether.
+    user_id, _ = _user()
+    snap = make_snapshot()
+    tonight = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=6)
+    yesterday = tonight - timedelta(days=1)
+    snap.schedule.tipoffs = {snap.current_period: (yesterday, yesterday + timedelta(hours=2)),
+                             snap.current_period + 1: (tonight, tonight + timedelta(hours=2))}
+    espn, demo, file = (_league(user_id, source=s, snap=snap) for s in ("espn", "demo", "file"))
+    with SessionLocal() as db:
+        for lid in (espn, demo, file):
+            league = db.get(League, lid)
+            league.sync_interval_hours = 48.0
+            league.last_synced_at = yesterday + timedelta(hours=6)
+        db.commit()
+    assert espn not in sync.due_leagues(tonight - timedelta(minutes=20))
+    assert espn in sync.due_leagues(tonight - timedelta(minutes=14))
+    due = sync.due_leagues(tonight + timedelta(minutes=30))
+    assert espn in due and demo not in due and file not in due  # nothing live to fetch for those two
+
+
 def test_the_league_says_when_a_failed_refresh_is_tried_again(client, monkeypatch):
     user_id, headers = _user()
     league_id = _league(user_id)
