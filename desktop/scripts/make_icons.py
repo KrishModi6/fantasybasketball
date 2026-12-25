@@ -1,6 +1,7 @@
-"""Render the Courtside app icon to PNG (no image libraries needed: numpy + zlib).
+"""Render the Courtside app icon (no image libraries needed: numpy + zlib).
 
-Writes desktop/build/icon.png (1024px) and web/public/icon-192.png / icon-512.png.
+Writes desktop/build/icon.png (1024px), desktop/build/icon.ico (the Windows engine's icon) and
+web/public/icon-192.png / icon-512.png.
 Usage: python desktop/scripts/make_icons.py
 """
 
@@ -41,21 +42,30 @@ def render(size: int, ss: int = 4) -> np.ndarray:
     return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
-def write_png(path: Path, rgba: np.ndarray) -> None:
+def png(rgba: np.ndarray) -> bytes:
     h, w, _ = rgba.shape
     raw = b"".join(b"\x00" + rgba[i].tobytes() for i in range(h))
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(png)
+    head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+    return head + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+
+def ico(sizes: tuple[int, ...]) -> bytes:
+    """A Windows icon file: a table of sizes (256 is written as 0), then each size as a PNG."""
+    images = [png(render(size)) for size in sizes]
+    table, start = struct.pack("<HHH", 0, 1, len(sizes)), 6 + 16 * len(sizes)
+    for size, image in zip(sizes, images):
+        table += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(image), start)
+        start += len(image)
+    return table + b"".join(images)
 
 
 if __name__ == "__main__":
-    write_png(ROOT / "desktop" / "build" / "icon.png", render(1024, 2))
-    write_png(ROOT / "web" / "public" / "icon-512.png", render(512))
-    write_png(ROOT / "web" / "public" / "icon-192.png", render(192))
+    (ROOT / "desktop" / "build" / "icon.png").write_bytes(png(render(1024, 2)))
+    (ROOT / "desktop" / "build" / "icon.ico").write_bytes(ico((16, 24, 32, 48, 64, 128, 256)))
+    (ROOT / "web" / "public" / "icon-512.png").write_bytes(png(render(512)))
+    (ROOT / "web" / "public" / "icon-192.png").write_bytes(png(render(192)))
     print("icons written")
