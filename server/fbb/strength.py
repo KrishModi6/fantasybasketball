@@ -650,8 +650,11 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     mm = MatchupModel(ctx, results)
     reg = ctx.s.settings.regular_season_matchups
     cur = ctx.s.current_matchup_period
-    future_reg = [mp for mp in ctx.remaining_mps(include_playoffs=False) if mp > cur] or \
-        [mp for mp in ctx.remaining_mps() if mp >= cur]
+    now = [m for m in ctx.s.matchups if m.matchup_period == cur and m.away_team_id is not None]
+    # A regular week that's decided is in the weeks played, so it isn't one of the weeks ahead too.
+    first = cur + (cur <= reg and bool(now) and all(m.winner != "UNDECIDED" for m in now))
+    ahead = [mp for mp in ctx.remaining_mps() if mp >= first]
+    future_reg = [mp for mp in ctx.remaining_mps(include_playoffs=False) if mp > cur] or ahead
     ids = [t.id for t in ctx.s.teams]
 
     def week_len(mp: int) -> float:
@@ -659,7 +662,7 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
 
     # Points per week over full weeks still to come (normalised to 7 days): the regular season's, then the playoffs'.
     # In the season's last matchup there's nothing but the rest of the current one.
-    full = [mp for mp in future_reg if mp > cur] or future_reg
+    full = [mp for mp in future_reg if mp > cur] or [mp for mp in ctx.remaining_mps() if mp >= cur]
     ppw = {}
     for tid in ids:
         vals = [results[tid].by_mp.get(mp, [0, 0])[0] / week_len(mp) for mp in full]
@@ -669,8 +672,7 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
     # All-play expected win rate: over the next few weeks (this one counts what's already scored) and over the
     # rest of the regular season.
     pairs = list(combinations(ids, 2))
-    playing = {t for m in ctx.s.matchups if m.matchup_period == cur and m.away_team_id is not None
-               for t in (m.home_team_id, m.away_team_id)}
+    playing = {t for m in now for t in (m.home_team_id, m.away_team_id)}
     on_bye = set(ids) - playing if playing else set()
 
     def expected_allplay(mps: list[int]) -> dict[int, float]:
@@ -689,9 +691,7 @@ def league_strength(ctx: AnalysisContext, results: dict[int, WindowResult] | Non
                 met[b] += 1
         return {tid: v / met[tid] if met[tid] else 0.5 for tid, v in total.items()}
 
-    # A week that's decided is in the weeks played below: here too, it would count twice.
-    over = cur <= reg and all(m.winner != "UNDECIDED" for m in ctx.s.matchups if m.matchup_period == cur)
-    near_mps = ([mp for mp in ctx.remaining_mps() if mp >= cur + over] or [cur])[:NEAR_WEEKS]
+    near_mps = ahead[:NEAR_WEEKS]
     near = expected_allplay(near_mps)
     allplay = expected_allplay(future_reg)
 

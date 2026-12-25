@@ -21,7 +21,7 @@ from fbb.connectors.base import ConnectorError
 from fbb.connectors.fileimport import FileConnector, parse_upload
 from fbb.improve import add_drop_moves
 from fbb.matchup_sim import categories_won, week_results
-from fbb.models import GameLog, ScoringSettings, TrackingLine
+from fbb.models import GameLog, Matchup, ScoringSettings, TrackingLine
 from fbb.projections import ProjectionEngine
 from fbb.rosters import season_windows
 from fbb.schedule import build_matchup_periods
@@ -184,6 +184,47 @@ def test_a_week_decided_on_its_last_day_counts_once():
     _start_week(snap, 6)
     morning = {ts.team_id: ts.power_score for ts in league_strength(_ctx(snap), with_sim=False)}
     assert evening == pytest.approx(morning, abs=0.01)
+
+
+@pytest.mark.parametrize("consolation", [False, True])
+def test_the_rankings_after_the_season_are_the_seasons_own(consolation):
+    """With no week left to look ahead to, the last matchup's scores put the runner-up behind teams that missed the final."""
+    records = {1: (9, 3), 2: (8, 4), 3: (7, 5), 4: (6, 6), 5: (4, 8), 6: (2, 10)}
+    snap = _playoff_league(6, 2, [1], records)
+    for m in snap.matchups:  # weekly scores in the order of the records
+        m.home_score, m.away_score = 1000.0 - 10 * m.home_team_id, 1000.0 - 10 * m.away_team_id
+    snap.matchups.append(_bracket_game(13, 1, 2, "HOME"))
+    if consolation:
+        snap.matchups += [_bracket_game(13, 5, 3, "HOME", tier="LOSERS_CONSOLATION_LADDER"),
+                          _bracket_game(13, 6, 4, "HOME", tier="LOSERS_CONSOLATION_LADDER")]
+    _start_week(snap, 13)
+    snap.current_period = snap.settings.matchup_periods[13][-1] + 1
+    rows = league_strength(_ctx(snap))
+    assert [ts.team_id for ts in rows] == [1, 2, 3, 4, 5, 6] and {ts.near_weeks for ts in rows} == {0}
+
+
+@pytest.mark.parametrize("bye", [False, True])
+def test_the_last_regular_week_decided_counts_once_in_both_rankings(bye):
+    snap = _playoff_league(5 if bye else 4, 2, [2], {t: (6, 6) for t in range(1, 6 if bye else 5)})
+    for m in snap.matchups:
+        m.home_score, m.away_score = 900.0 + 9 * m.home_team_id, 900.0 + 9 * m.away_team_id
+    if bye:  # a bye nobody marks as decided
+        idle = {1, 2, 3, 4, 5} - {t for m in snap.matchups if m.matchup_period == 12 for t in (m.home_team_id, m.away_team_id)}
+        snap.matchups.append(Matchup(matchup_period=12, home_team_id=idle.pop(), away_team_id=None))
+    scores = []
+    snap.current_matchup_period, snap.current_period = 12, snap.settings.matchup_periods[12][-1]
+    scores.append({ts.team_id: (ts.power_score, ts.ros_score) for ts in league_strength(_ctx(snap), with_sim=False)})
+    _start_week(snap, 13)
+    scores.append({ts.team_id: (ts.power_score, ts.ros_score) for ts in league_strength(_ctx(snap), with_sim=False)})
+    for t, evening in scores[0].items():
+        assert evening == pytest.approx(scores[1][t], abs=0.02)
+
+
+def test_a_league_without_a_schedule_keeps_this_week_in_its_rankings():
+    snap = make_snapshot()
+    snap.matchups = []
+    _start_week(snap, max(snap.settings.matchup_periods) - 1)
+    assert {ts.near_weeks for ts in league_strength(_ctx(snap), with_sim=False)} == {2}
 
 
 def test_a_final_in_progress_with_one_team_far_ahead():

@@ -8,7 +8,7 @@ Courtside runs on your computer: projections, power rankings, matchup simulation
 - **Category trades: the 80% range fits the stated chance.** The range was too narrow, most of all in the playoffs, and could sit entirely below zero beside a 26% chance that the trade helps. A pickup's gain "a week" now means the same as a trade's.
 - **Leagues where every category counts as a win:** the week that just ended no longer drops out of the projected standings until ESPN posts it. In midseason that moved playoff odds by up to 16 points for a few hours, and after the last week it could show the wrong team in the playoffs.
 - **Leagues that score offensive and defensive rebounds** now count rebounds in xFP/G and luck.
-- **Stat lines add up.** The points by stat on a team or in a trade now match the total beside them.
+- **Stat lines add up.** The points by stat in a trade now match the trade's total, and a team's match its players' points.
 - **Smaller fixes:** the final keeps its score and its winner on the Overview after the season, even when a tiebreak decided it. A teammate's finished game no longer counts as one he'll miss. A suspension ends on its date. On a phone, the Players list shows its numbers without scrolling sideways. In a small or zoomed-in window, the theme button stays clear of Windows' own buttons. Imported files can be up to 8 MB, and a player listed on two teams stays on the first one, with a note in the league's activity.
 
 ## In 7.4.0

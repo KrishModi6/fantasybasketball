@@ -1717,6 +1717,21 @@ table.data th button.sort:focus-visible {
     display: none;
   }
 }
+/* Past that, what the League tab, the tabs and the search have as well. */
+@media (max-width: 400px) {
+  :root[data-platform] .topbar :is(.invite-btn, .brand) {
+    display: none;
+  }
+}
+@media (max-width: 300px) {
+  :root[data-platform] .topbar :is(.sync, .search:not(.open)) {
+    display: none;
+  }
+  :root[data-platform] .topbar .league-select {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+}
 @media (max-width: 350px) {
   table.data :is(th, td) {
     padding-inline: 5px;

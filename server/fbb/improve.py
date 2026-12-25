@@ -12,7 +12,7 @@ from .context import AnalysisContext, WindowResult
 from .lineup import solve_day
 from .rosters import SeasonRoster, next_matchup_day, pickup_pool, season_roster, season_window, season_windows
 from .schedule import date_of
-from .strength import AllPlay, MatchupModel, normal_cdf
+from .strength import AllPlay, MatchupModel, normal_cdf, weeks_left
 from .valuation import player_values, replacement_fp
 
 TOP_FREE_AGENTS = 30
@@ -23,8 +23,10 @@ MIN_ADD_GAIN = 0.15  # an add in the day-by-day plan has to bring this share of 
 NOTHING = 1e-6  # a gain no bigger than this is rounding in the last digits, not a reason to make a move
 
 
-def _weeks(ctx: AnalysisContext, days: list[int]) -> float:
-    return max(1.0, len(days) / 7)
+def _weeks(ctx: AnalysisContext) -> float:
+    """The weeks a gain is spread over. In the season's last days that's one: a pickup is worth what it brings by the
+    end, not what it would over a week that won't be played."""
+    return max(1.0, len(ctx.days) / 7)
 
 
 def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dict[int, WindowResult],
@@ -34,7 +36,7 @@ def diagnose(ctx: AnalysisContext, team_id: int, base: WindowResult, league: dic
     season = season or season_windows(ctx, league)
     yard = None if ctx.is_points else AllPlay(ctx, season)
     unit = 1.0 if yard is None else yard.per_value()  # categories a week per unit of player value
-    weeks = _weeks(ctx, ctx.days)
+    weeks = weeks_left(ctx)
     issues = []
     roster = ctx.team_roster(team_id)
     repl = replacement_fp(ctx)
@@ -176,7 +178,7 @@ def add_drop_moves(ctx: AnalysisContext, team_id: int, base: WindowResult, limit
     droppable: list[str | None] = [None] if room else sorted(
         _droppable(ctx, team_id, roster), key=lambda pid: values[pid]["ros_value"])[:DROP_CANDIDATES]
     # Per week as on the Trades page: a category league averages over its matchups.
-    weeks = _weeks(ctx, ctx.days) if yard is None else max(len(yard.mps), 1)
+    weeks = _weeks(ctx) if yard is None else max(len(yard.mps), 1)
     week_days = ctx.matchup_days(ctx.s.current_matchup_period)
     base_week = ctx.project_window(roster, week_days, team_id=team_id).mean if week_days else 0.0
     out = []
