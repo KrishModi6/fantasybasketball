@@ -8,6 +8,7 @@
   "license": "MIT",
   "private": true,
   "scripts": {
+    "test": "node --test engine-ready.test.js",
     "build:web": "npm --prefix ../web run build",
     "copy:web": "node scripts/copy-web.mjs",
     "build:engine": "node scripts/build-engine.mjs",
@@ -44,6 +45,7 @@
     ],
     "files": [
       "main.js",
+      "engine-ready.js",
       "preload.js",
       "mac-update.js",
       "release-notes.md",

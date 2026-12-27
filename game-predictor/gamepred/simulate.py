@@ -36,6 +36,9 @@ def simulate(p: float, total: float, sigma_margin: float, sigma_total: float, rh
     points = total + sigma_total * (rho * z1 + np.sqrt(max(1 - rho * rho, 0.0)) * z2)
     home = np.rint((points + margin) / 2).astype(int)
     away = np.rint((points - margin) / 2).astype(int)
+    # Shift both scores together to apply the floor without changing the margin.
+    floor = np.maximum(60 - np.minimum(home, away), 0)
+    home, away = home + floor, away + floor
     # A tie after regulation: five more minutes (about 10 points each), and whoever the margin leaned to wins.
     tied = home == away
     if tied.any():
@@ -45,7 +48,6 @@ def simulate(p: float, total: float, sigma_margin: float, sigma_total: float, rh
         home_takes = margin[tied] > 0
         home[tied] += extra + np.where(home_takes, edge, 0)
         away[tied] += extra + np.where(home_takes, 0, edge)
-    home, away = np.maximum(home, 60), np.maximum(away, 60)
     diff, both = home - away, home + away
     q = lambda x, a: float(np.percentile(x, a))  # noqa: E731
     return {

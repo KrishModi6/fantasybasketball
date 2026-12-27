@@ -103,6 +103,9 @@ def cmd_predict(args) -> int:
     bundle = model.load()
     state = current_state(refresh=args.refresh)
     day = date.fromisoformat(args.date) if args.date else data.today()
+    if day < data.today() or (state.last_day is not None and day < state.last_day):
+        print("Warning: past-date predictions use current state, injuries and model; they are not historical pregame forecasts.", file=sys.stderr)
+
     injuries = {} if args.no_injuries else data.load_injuries()
     names = lambda s: [n.strip() for n in (s or "").split(",") if n.strip()]  # noqa: E731
     try:

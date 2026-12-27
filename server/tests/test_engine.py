@@ -1400,6 +1400,19 @@ def test_trade_finder_suggests_trades_fair_to_both_teams():
     weakest = [min(r["my_delta_pct"], r["my_seen_pct"], r["partner_delta_pct"], r["partner_seen_pct"]) for r in rows]
     assert weakest == sorted(weakest, reverse=True)
 
+def test_trade_finder_uses_spare_budget_for_comparable_pairs():
+    _, ctx = _position_swap_league()
+    ev = TradeEvaluator(ctx)
+    seen = []
+    original = ev.evaluate
+    ev.evaluate = lambda a, b, g, h, **kw: (
+        seen.append((tuple(g), tuple(h))) or original(a, b, g, h, **kw)
+    )
+    find_trades(ctx, 2, ev, partners=[3], candidates=100, limit=100, sizes=frozenset({(1, 1)}))
+    assert (("9",), ("20",)) in seen
+    assert (("13",), ("23",)) in seen
+    assert len(seen) <= 100
+
 
 def test_a_player_projected_far_above_his_season_isnt_sold_at_his_projection():
     """The bug: ranking by your gain among trades the partner's *projection* barely accepted picked the trades

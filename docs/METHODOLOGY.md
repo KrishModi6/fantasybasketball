@@ -1,6 +1,8 @@
 # Methodology & model card
 
-Courtside answers three questions: *how good is each player for the rest of the season*, *how strong is each fantasy team*, and *what does a roster move or trade change*. The guiding rule is **statistics first**. Box-score rates and published projections drive every number; machine learning is included only because a rolling backtest shows it lowers error; news enters only through small, capped, labelled adjustments.
+Backtest figures in this document are previously reported results and have not been independently reproduced for the v7.5 review.
+
+Courtside answers three questions: *how good is each player for the rest of the season*, *how strong is each fantasy team*, and *what does a roster move or trade change*. The guiding rule is **statistics first**. Box-score rates, published projections, and explicit priors feed the estimates; machine learning is included only because a rolling backtest shows it lowers error; news enters only through small, capped, labelled adjustments.
 
 The live version of this page (with the current model's numbers) is in the app under **Methodology**. The raw figures are in `server/data/model/metrics.json`.
 
@@ -47,6 +49,7 @@ The baseline follows Basketball-Reference's *Simple Projection System* [1], itse
 - **Regression to the mean.** The baseline adds 1,000 minutes of league-average production, at each season's league rate, weighted the same way. A rookie with 300 minutes is pulled strongly toward average; a veteran with 8,000 barely moves.
 - **Aging.** Rates are multiplied by `1 + (28 − age) × 0.004` below 28 and `1 + (28 − age) × 0.002` above. The sign is reversed for misses, turnovers and fouls.
 - **Minutes and availability.** SPS deliberately doesn't project these. Courtside uses the same weighting with priors: minutes shrink toward 18 MPG with 6 weighted games of prior weight; availability is games played ÷ team games, shrunk toward 76%.
+- **No usable prior seasons.** When a player has no weighted minutes in the two-season window, the SPS component uses age-adjusted league rates, not observed player rates. It uses the nearest available league season, or fixed 2024-25 ESPN-pool rates if the snapshot has no league history. The player drawer labels this component "League-rate prior (no recent player history)"; other sources and in-season data can still contribute. Only league seasons before the target are eligible; for targets through 2024-25, an empty prior pool raises an error instead of using the later fallback.
 
 ### 1.2 Published projections: ESPN
 
@@ -126,6 +129,8 @@ rate = (K · preseason_rate + Σ w_g · stat_g) / (K + Σ w_g · minutes_g)
 Steals need about 3× more minutes than rebounds before this season's sample dominates. Minutes per game update faster: 8 games of prior weight with a 10-game half-life, because roles change. A player's minutes in his first games of a season, and in his first games back from an absence, count scaled back up by the opening and return dips (§1.5.2, the opening dip deeper for a rookie and for a second-year player in a small role), so a short first week doesn't lower his level.
 
 How quickly old evidence fades is tested, not assumed. `scripts/backtest_recency.py` replays every game of 2024-25 and 2025-26: each player starts from the preseason projection the app would have made (ML refit on earlier seasons only), sees the closing games of the season before, takes in his first 0 to 35 games, and is scored on his rest-of-season FP/G. Fading faster (12- and 5-game half-lives) was 0.7-0.8% less accurate, and no recency weighting 0.7-2.7% less accurate. Adding last season's last 10 games at a quarter weight cut the error by 1.3% in 2025‑26 (4.23 → 4.17 FP/G, and by 2% over a player's first 0-3 games) and by 0.1% in 2024‑25 (3.683 → 3.680). Half weight did better in 2025‑26 but worse in 2024‑25, and all 20 games did worse in both.
+
+**Limitation:** The recency replay reuses final ensemble weights calibrated on all out-of-fold seasons, including the evaluation seasons. Its results are exploratory, not a strictly as-of-time backtest; recompute season-specific weights and calibrations before relying on these comparisons.
 
 Game-to-game volatility of fantasy points is the player's recent standard deviation, shrunk (20 games of prior weight) toward what is usual at his level: 10.2 + 0.11 × FP/G in ESPN default points, scaled to your league's scoring. That's about 11 for a 10-point player and 16 for a 50-point one. A constant share of the average, used until 7.4, said 26 for the latter.
 

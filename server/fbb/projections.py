@@ -59,9 +59,9 @@ DEFAULT_PRIOR_MINUTES = {
     "REB": 900, "AST": 900, "STL": 2500, "BLK": 1800, "TO": 1500, "FGM": 900, "FGMI": 900, "FTM": 1200,
     "FTMI": 2500, "3PM": 1200, "3PMI": 1200, "DD": 2000, "TD": 4000, "PF": 1200,
 }
-# In-season weighting. scripts/backtest_recency.py replays every game of 2024-25 and 2025-26 from
-# out-of-sample preseason projections: these settings beat both faster fading (12/5-game half-lives
-# were 0.7-0.8% less accurate) and no recency weighting at all (0.7-2.7% less accurate).
+# In-season weighting: scripts/backtest_recency.py compared these settings.
+# The replay uses final ensemble weights, can load final learned prior strengths,
+# and informed tuning on evaluated seasons; its differences are exploratory.
 MINUTES_PRIOR_GAMES = 8.0
 RATE_HALF_LIFE_GAMES = 25.0
 MINUTES_HALF_LIFE_GAMES = 10.0
@@ -617,12 +617,13 @@ class ProjectionEngine:
                 w = self._weights(target, have)
                 blended[target] = sum(w[s] * src[s][target] for s in have)
             eff_w = self._effective_weights(list(src))
+            sps_label = "Stat baseline (SPS)" if base.weighted_minutes > 0 else "League-rate prior (no recent player history)"
             sources = []
             for name, vals in src.items():
                 pg = split_rebounds(per_game_from_rates({k: vals.get(k, base.rates[k]) for k in RATE_STATS},
                                                         vals["mpg"]), oreb_share(p.history))
                 sources.append(SourceEstimate(
-                    source={"sps": "Stat baseline (SPS)", "espn": "ESPN projection", "ml": "ML model"}[name],
+                    source={"sps": sps_label, "espn": "ESPN projection", "ml": "ML model"}[name],
                     weight=round(eff_w.get(name, 0.0), 3), mpg=vals["mpg"], availability=vals.get("avail"),
                     fp_pg=self._fp(pg), per_game=pg,
                 ))

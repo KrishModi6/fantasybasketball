@@ -338,3 +338,39 @@ def test_the_shipped_model_beat_the_simple_forecasts_in_its_backtest():
     # The odds mean what they say: in each band, the home team won about as often as predicted.
     assert all(abs(band["predicted"] - band["home_won"]) < 0.04 for band in bt["calibration"])
     assert 12 < bundle["sigma_margin"] < 16 and 16 < bundle["sigma_total"] < 22 and abs(bundle["rho"]) < 0.2
+
+def test_simulation_resolves_ties_after_the_score_floor():
+    result = simulate.simulate(0.5, 100, 14, 19, n=20000, seed=7)
+    assert result["overtime"] < 0.1
+    assert abs(result["home_win"] - 0.5) < 0.02
+
+
+def test_past_date_prediction_warns_and_keeps_json_valid(built, bundle, monkeypatch, capsys):
+    _, state = built
+    monkeypatch.setattr(model, "load", lambda: bundle)
+    monkeypatch.setattr(cli, "current_state", lambda refresh=False: state)
+    monkeypatch.setattr(data, "today", lambda: date(2023, 1, 1))
+    monkeypatch.setattr(data, "load_injuries", lambda: {})
+    assert cli.main(["predict", "--home", "AAA", "--away", "BBB", "--date", "2022-03-05", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert "not historical pregame forecasts" in captured.err
+    assert json.loads(captured.out)["games"]
+
+def test_calibration_includes_probability_endpoints():
+    p = np.array([0.0] * 20 + [0.3] * 20 + [1.0] * 20)
+    bins = model.calibration(np.ones(len(p)), p)
+    assert [b["games"] for b in bins] == [20, 20, 20]
+    assert bins[-1]["predicted"] == 1.0
+
+def test_missing_current_season_uses_cached_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(data, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(data, "current_season", lambda: 2023)
+    pd.DataFrame([{"GAME_ID": "42", "PTS": 100}]).to_csv(tmp_path / "teams_2023.csv.gz", index=False)
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("not published")
+    monkeypatch.setattr(data, "_get", missing)
+    result = data._season_file("teams", "https://example.test/{year}", lambda raw: raw, 2023, True)
+    assert result["GAME_ID"].tolist() == ["42"]
+    assert result["PTS"].tolist() == [100]
+    (tmp_path / "teams_2023.csv.gz").unlink()
+    assert data._season_file("teams", "https://example.test/{year}", lambda raw: raw, 2023, True).empty

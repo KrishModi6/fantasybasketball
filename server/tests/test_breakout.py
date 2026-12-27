@@ -43,7 +43,7 @@ def test_a_breakout_is_a_big_rise_to_a_useful_level_over_enough_games():
 
 def test_features_read_only_earlier_seasons():
     hist = [_line(2024, 70, 18, 0.9), _line(2025, 72, 24, 1.0)]
-    lg = league_rates([])
+    lg = league_rates(hist * 40) # Synthetic pool exceeds the league-rate minimum.
     f = B.build_features(hist, 2026, 23.0, 2024, None, lg)
     # The season being predicted, and anything after it, changes nothing.
     later = hist + [_line(2026, 80, 36, 1.6), _line(2027, 80, 36, 1.6)]

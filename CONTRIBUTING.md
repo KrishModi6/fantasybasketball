@@ -38,7 +38,7 @@ Open http://localhost:5173, create an account and choose **Demo league**. [docs/
 
 ## Tests
 
-Nothing runs the tests on pull requests yet (that's one of the issues below), so please run the ones for the part you changed:
+The engine and web test suites do not run automatically on pull requests yet, so please run the ones for the part you changed:
 
 | You changed | In this folder | Run |
 |---|---|---|

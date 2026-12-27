@@ -112,6 +112,10 @@ class Baseline:
 def sps_projection(history: list[SeasonLine], target_season: int, age: float | None,
                    lg: dict[int, dict[str, float]]) -> Baseline:
     """Project a player's per-minute rates, minutes and availability for ``target_season``."""
+    # Only completed seasons are knowable before the target season.
+    lg = {season: rates for season, rates in lg.items() if season < target_season}
+    if not lg and target_season <= 2025:  # Fallback rates are from 2024-25, unavailable before 2025 ends.
+        raise ValueError("Historical projection requires prior league rates")
     prior = sorted((h for h in history if h.season < target_season and h.minutes > 0),
                    key=lambda h: h.season, reverse=True)
     used = [h for h in prior if h.season >= first_season_used(target_season)][:HISTORY_SEASONS]

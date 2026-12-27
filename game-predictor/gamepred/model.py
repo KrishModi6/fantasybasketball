@@ -79,7 +79,7 @@ def score(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
 def calibration(y: np.ndarray, p: np.ndarray, edges=(0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0)) -> list[dict]:
     rows = []
     for lo, hi in zip(edges, edges[1:]):
-        m = (p >= lo) & (p < hi)
+        m = (p >= lo) & ((p <= hi) if hi == edges[-1] else (p < hi))
         if m.sum() >= 20:
             rows.append({"range": f"{lo:.0%}-{hi:.0%}", "games": int(m.sum()), "predicted": float(p[m].mean()),
                          "home_won": float(y[m].mean())})

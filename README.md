@@ -70,6 +70,8 @@ It works for head-to-head points and category leagues, and points leagues are th
 
 ## How accurate is it?
 
+The figures below are previously reported backtest results; they have not been independently reproduced for this v7.5 review and should not be treated as guarantees.
+
 Each season was predicted using only the seasons before it, then compared with ESPN's own preseason projections, for players with 20 or more games. Lower is better in the first three columns.
 
 | Preseason projection | Miss per game (fantasy points) | Miss per game, big misses weighted more | Miss on season totals | Ranking match (1 is perfect) |
@@ -82,7 +84,7 @@ Each season was predicted using only the seasons before it, then compared with E
 
 That is 5% closer than ESPN per game and 12% closer on season totals, and closer per game in all four seasons tested (2021-22, 2023-24, 2024-25 and 2025-26). On ranking players in order, the two are tied. Two other seasons were left out, because ESPN had updated its stored projections partway through them. The simulator also checks itself against real games twice a day. [How it was tested](docs/METHODOLOGY.md#2-backtest).
 
-**During the season**, each step was replayed on three past seasons (2023-24 to 2025-26), using only what was known at the time:
+**During the season**, the reported replay covers three past seasons (2023-24 to 2025-26). The recency replay (`server/scripts/backtest_recency.py`) uses final ensemble weights fitted on all out-of-fold seasons, including evaluation seasons, so it is not strictly as-of-time. These figures are exploratory:**
 
 | | Before | Courtside 7.4 |
 |---|---|---|
@@ -97,7 +99,7 @@ Trades were tested the same way, in made-up points leagues played out with real 
 
 | | Courtside | ESPN's own app | Basketball Monster | Hashtag Basketball | FantasyPros |
 |---|---|---|---|---|---|
-| **Price** | Free, open source | Free | Some tools free, members $44.95 now ($69.96 at the start of the season) | Some pages free, league tools $2.50 a month | One league free, plans from $3.99 a month billed yearly |
+| **Price** | Free, open source | Free | Some tools free, paid membership with season-adjusted pricing | Some pages free, league tools $2.50 a month | One league free, plans from $3.99 a month billed yearly |
 | **Leagues it reads** | ESPN (others by CSV file) | ESPN | Yahoo, ESPN, Fantrax, CBS, Sleeper and more | Yahoo, ESPN, Fantrax, Sleeper | Yahoo, ESPN, Sleeper, CBS, Fantrax and more |
 | **Roto leagues** | No | Yes | Yes | not stated | Yes |
 | **What a trade check shows** | Grade, chance it helps, 80% range, playoff and title odds | not stated | Effect on current and projected standings | Effect on every team's projected power ranking | Trade analyzer on paid plans, details not stated |
@@ -106,7 +108,7 @@ Trades were tested the same way, in made-up points leagues played out with real 
 | **Articles and analysts** | No | Yes | Yes | Yes | Yes |
 | **Where it runs** | Windows and Mac app | Web and phone | Web, plus a phone news app | Web | Web |
 
-Checked on 23 Dec 2026 against the public pages of [ESPN](https://support.espn.com/hc/en-us/articles/360003913632-Scoring-Formats), [Basketball Monster](https://basketballmonster.com/membership.aspx), [Hashtag Basketball](https://hashtagbasketball.com/premium/) and [FantasyPros](https://www.fantasypros.com/premium/plans/). "Not stated" means those pages didn't say, not that the feature is missing.
+Checked on 23 Dec 2026 against the public pages of [ESPN](https://support.espn.com/hc/en-us/articles/360003913632-Scoring-Formats), [Basketball Monster](https://basketballmonster.com/membership.aspx), [Hashtag Basketball](https://hashtagbasketball.com/premium/) and [FantasyPros](https://www.fantasypros.com/premium/plans/). "Not stated" means those pages didn't say, not that the feature is missing. Pricing for Basketball Monster, Hashtag Basketball and FantasyPros was checked on 27 Dec 2026; prices and plans can change.
 
 **Pick something else if** you play on Yahoo, Sleeper or Fantrax and want rosters to update on their own, you play roto, or you want analysts' articles. The other tools in the table do that better.
 

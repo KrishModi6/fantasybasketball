@@ -1052,7 +1052,7 @@ def _shortlist(pre: list[tuple[float, int, tuple, tuple]], candidates: int, n_sh
     counts: Counter = Counter()
     chosen: list[tuple[int, tuple, tuple]] = []
     picked: set[tuple[int, tuple, tuple]] = set()
-    for relaxed in (False, True):
+    for relaxation in range(3):
         for _, pt, give, get in pre:
             if len(chosen) >= candidates:
                 return chosen
@@ -1060,9 +1060,9 @@ def _shortlist(pre: list[tuple[float, int, tuple, tuple]], candidates: int, n_sh
                 continue
             keys = [("package", pt, "give", give), ("package", pt, "get", get),
                     *(("player", pt, p) for p in give + get)]
-            if not relaxed:
+            if relaxation == 0:
                 keys += [("shape", len(give), len(get)), ("partner", pt)]
-            if any(counts[k] >= caps[k[0]] for k in keys):
+            if relaxation < 2 and any(counts[k] >= caps[k[0]] for k in keys):
                 continue
             counts.update(keys)
             picked.add((pt, give, get))

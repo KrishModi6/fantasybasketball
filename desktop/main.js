@@ -20,6 +20,7 @@ const netSocket = require("node:net");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const macUpdate = require("./mac-update");
+const { waitForEngine } = require("./engine-ready");
 
 const SCHEME = "app";
 const HOST = "fbb";
@@ -158,31 +159,17 @@ async function startEngine(exe) {
   const url = `http://127.0.0.1:${port}`;
   engine = { child, url, logFile };
 
-  const exited = new Promise((resolve) => child.once("exit", (code) => resolve(code)));
-  const deadline = Date.now() + ENGINE_START_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const early = await Promise.race([exited, new Promise((r) => setTimeout(() => r(undefined), 250))]);
-    if (early !== undefined) throw new Error(`The engine stopped while starting (exit code ${early}).`);
-    try {
-      const res = await fetch(`${url}/api/health`);
-      if (res.ok) {
-        child.once("exit", (code) => !quitting && engineCrashed(code));
-        return url;
-      }
-    } catch {
-      /* not listening yet */
-    }
-  }
-  child.kill();
-  throw new Error("The engine took too long to start.");
+  const onCrash = (error) => { if (!quitting) engineCrashed(error); };
+  await waitForEngine(child, url, { timeoutMs: ENGINE_START_TIMEOUT_MS, onCrash });
+  return url;
 }
 
-function engineCrashed(code) {
+function engineCrashed(error) {
   const choice = dialog.showMessageBoxSync({
     type: "error",
     title: "Courtside",
     message: "Courtside's engine stopped unexpectedly.",
-    detail: `Exit code ${code}. Details are in ${engine?.logFile}.`,
+    detail: `${error.message} Details are in ${engine?.logFile}.`,
     buttons: ["Restart Courtside", "Quit"],
     defaultId: 0,
   });

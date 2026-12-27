@@ -2,7 +2,7 @@
 
 For each player with 40+ games in a completed season: start from the preseason projection the app
 would have made (the ML model is refit on earlier seasons only, then blended with SPS and ESPN using the
-learned weights, so nothing leaks from the season being tested), feed in his first N games through the
+learned weights, which include the tested season and may include later folds; this is not a strict as-of-time replay), feed in his first N games through the
 engine's own in-season update, and compare the projected fantasy points per game with his actual
 average over the rest of that season. Like the app, the update also sees the closing games of the season
 before (his games among his team's last 20), and his team's schedule, so it knows which games he missed.
@@ -12,6 +12,7 @@ return dip, and for a young player his climb. How many of those games he goes on
 the projection. Settings are the half-lives, prior strength, the weight of last season's closing games and the
 opening and return dips in fbb/projections.py; the first row is what the app uses now. Bias is total
 projected over total actual, minus 1.
+The current bundle's in-season prior strengths also use 2025/2026 outcomes and 2026 game-log dispersion.
 
 Usage: python -m scripts.backtest_recency --season 2026 --season 2025
 """
@@ -184,6 +185,7 @@ def run(season: int) -> None:
 
 
 def main() -> None:
+    print("WARNING: final blend weights and in-season prior strengths include evaluation outcomes; replay is not strictly as-of-time.")
     ap = argparse.ArgumentParser()
     ap.add_argument("--season", type=int, action="append", help="completed season(s), e.g. 2026 for 2025-26")
     for season in ap.parse_args().season or [2026, 2025]:
