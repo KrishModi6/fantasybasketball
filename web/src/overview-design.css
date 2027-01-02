@@ -1,0 +1,100 @@
+@tailwind utilities;
+
+/* Scoped to the first redesigned view while the rest of the app migrates. */
+.overview-design {
+    --bg: #111214;
+    --panel: #1C1E21;
+    --raised: #1C1E21;
+    --text: #F3F4F5;
+    --accent: #FFD54A;
+}
+
+.overview-design {
+    --hover: rgba(243, 244, 245, .06);
+    --border: rgba(243, 244, 245, .18);
+    --grid: rgba(243, 244, 245, .12);
+}
+
+.overview-design {
+    --muted: rgba(243, 244, 245, .68);
+    --faint: rgba(243, 244, 245, .52);
+    --accent-text: #FFD54A;
+    --accent-hover: #FFD54A;
+}
+
+.overview-design {
+    --accent-dim: rgba(255, 213, 74, .12);
+    --up: #F3F4F5;
+    --down: #F3F4F5;
+    --warn: #FFD54A;
+}
+
+.overview-design {
+    --font: "Geist Variable", sans-serif;
+    --mono: "JetBrains Mono Variable", monospace;
+    --shadow: none;
+    --shadow-pop: none;
+    --r: 4px;
+    --r-lg: 4px;
+    color-scheme: dark;
+}
+
+.overview-design .panel {
+    background: transparent;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.overview-design .kpis {
+    gap: 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+}
+
+.overview-design .kpi {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 16px;
+}
+
+.overview-design .kpi .v,
+.overview-design .data .n {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.overview-design :is(a, button, input, select, textarea):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
+}
+
+.overview-design :is(button, input, select, textarea):disabled {
+    opacity: .48;
+    cursor: not-allowed;
+}
+
+.overview-design :is(a, button, input, select, textarea) {
+    transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .overview-design *,
+    .overview-design *::before,
+    .overview-design *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+.overview-design {
+    --series-b: rgba(243, 244, 245, .24);
+}
+
+.overview-design :is(.input, .select):focus {
+    box-shadow: none;
+}

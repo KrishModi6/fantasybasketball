@@ -1,3 +1,6 @@
+import "@fontsource-variable/geist";
+import "@fontsource-variable/jetbrains-mono";
+import "../overview-design.css";
 import { Link } from "react-router-dom";
 import { GamesPanel } from "../components/GamesPanel";
 import { useLeagueCtx } from "../components/Layout";
@@ -17,7 +20,7 @@ export function OverviewPage() {
   const opp = mine?.current ? teams.find((t) => t.team_id === mine.current!.opponent_id) : undefined;
 
   return (
-    <>
+        <div className="overview-design ds-bg-canvas ds-text-ink ds-font-ui">
       <PageHead
         title={mine ? mine.name : league.name}
         desc={mine ? mine.explanation.summary : "League view. Claim your team to get recommendations for it."}
@@ -44,9 +47,9 @@ export function OverviewPage() {
         </Kpis>
       )}
       {rankings.data && (
-        <div className="grid cols-main" style={{ alignItems: "start" }}>
-          <div className="stack">
-            {mine?.current && opp && <ThisWeek me={mine} opp={opp} isPoints={isPoints} />}
+        <div className="stack">
+          {teams.length === 0 && <Empty title="No teams yet">Teams will appear here once the league has teams.</Empty>}
+          {teams.length > 0 && (
             <Panel title="Power rankings" flush actions={<Link to="rankings" className="small">Details</Link>}>
               <div className="table-wrap">
                 <table className="data">
@@ -76,16 +79,21 @@ export function OverviewPage() {
               </div>
               <p className="panel-foot">Ranked by the share of the league each team beats in a week, projected over this week and the next two and blended with its scores so far. ROS is the same over the rest of the season. Odds from 5,000 simulated seasons of the actual schedule.</p>
             </Panel>
-            <GamesPanel />
-            {myTeamId != null && <QuickMoves teamId={myTeamId} />}
-          </div>
-          <div className="stack">
-            <ActivityPanel />
-            <NewsPanel />
+          )}
+          <div className="grid cols-main" style={{ alignItems: "start" }}>
+            <div className="stack">
+              {mine?.current && opp && <ThisWeek me={mine} opp={opp} isPoints={isPoints} />}
+              <GamesPanel />
+              {myTeamId != null && <QuickMoves teamId={myTeamId} />}
+            </div>
+            <div className="stack">
+              <ActivityPanel />
+              <NewsPanel />
+            </div>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }
 

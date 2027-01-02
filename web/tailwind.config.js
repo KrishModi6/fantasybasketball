@@ -1,0 +1,1 @@
+export default { content: ["./src/**/*.{ts,tsx}"], prefix: "ds-", corePlugins: { preflight: false }, theme: { extend: { colors: { canvas: "#111214", elevated: "#1C1E21", ink: "#F3F4F5", accent: "#FFD54A" }, fontFamily: { ui: ["Geist Variable", "sans-serif"], metric: ["JetBrains Mono Variable", "monospace"] } } } };

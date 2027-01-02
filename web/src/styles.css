@@ -1,77 +1,71 @@
-/* Courtside — graphite analytics terminal.
-   Dense, low-contrast chrome; colour is reserved for data (accent, up, down, second series).
-   Rounded cards with a soft shadow, pill-shaped tabs and filters, rounded bar ends.
-   System UI type, tabular figures, monospace for headline numbers. */
-
+/* Courtside interface tokens */
 :root {
-  --bg: #0f1115;
-  --panel: #151920;
-  --raised: #1b2028;
-  --hover: #20262f;
-  --border: #2a313b;
-  --grid: #1f252e;
-  --text: #d7dce2;
-  --muted: #8b949e;
-  --faint: #6e7681;
-  --accent: #3b82f6;
-  --accent-hover: #4f8ff7;
-  --accent-dim: #1e3a5f;
-  --accent-text: #79a8f8;
-  --up: #3fb950;
-  --up-dim: #12301c;
-  --down: #f0625a;
-  --down-dim: #3a1716;
-  --warn: #d29922;
-  --warn-dim: #33270d;
-  --series-b: #f0883e;
-  --focus: #58a6ff;
-
-  --font: "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-  --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 14px rgba(0, 0, 0, 0.18);
-  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --ring: color-mix(in srgb, var(--accent) 30%, transparent);
-
-  --r: 8px;
-  --r-lg: 12px;
-  --r-pill: 999px;
-  --ease: 0.15s ease;
-  --topbar: 40px;
-  --tabs: 34px;
-  --status: 24px;
-  --dock: 268px;
+  --bg: #111214;
+  --panel: #111214;
+  --raised: #1c1e21;
+  --hover: #292b2e;
+  --border: #3a3c3f;
+  --grid: #303235;
+  --text: #f3f4f5;
+  --muted: #afb1b4;
+  --faint: #85888c;
+  --accent: #ffd54a;
+  --on-accent: #111214;
+  --accent-hover: #ffe17a;
+  --accent-dim: #37311d;
+  --accent-text: #ffd54a;
+  --up: #83cca8;
+  --up-dim: #1f332b;
+  --down: #f19a92;
+  --down-dim: #3a2525;
+  --warn: #ffd54a;
+  --warn-dim: #37311d;
+  --series-b: #a9b6ca;
+  --focus: #ffd54a;
+  --font: "Geist Variable", sans-serif;
+  --mono: "JetBrains Mono Variable", monospace;
+  --shadow: none;
+  --shadow-pop: none;
+  --ring: #ffd54a;
+  --r: 4px;
+  --r-lg: 4px;
+  --r-pill: 4px;
+  --ease: 160ms ease-out;
+  --topbar: 56px;
+  --tabs: 44px;
+  --status: 28px;
+  --dock: 232px;
   color-scheme: dark;
 }
 
 :root[data-theme="light"] {
-  --bg: #f3f4f6;
-  --panel: #ffffff;
-  --raised: #f6f7f9;
-  --hover: #eef1f5;
-  --border: #d5dae0;
-  --grid: #e8ebef;
-  --text: #1f2328;
-  --muted: #59636e;
-  --faint: #8c959f;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-dim: #dbe7fd;
-  --accent-text: #1d4ed8;
-  --up: #1a7f37;
-  --up-dim: #dcf3e2;
-  --down: #cf222e;
-  --down-dim: #fbe2e2;
-  --warn: #9a6700;
-  --warn-dim: #fbefc9;
-  --series-b: #c2410c;
-  --focus: #2563eb;
-  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 2px 8px rgba(16, 24, 40, 0.06);
-  --shadow-pop: 0 12px 32px rgba(16, 24, 40, 0.16);
+  --on-accent: #ffffff;
+  --bg: #f3f4f5;
+  --panel: #f3f4f5;
+  --raised: #ffffff;
+  --hover: #e7e8e9;
+  --border: #c4c6c8;
+  --grid: #d9dbdd;
+  --text: #111214;
+  --muted: #555a5f;
+  --faint: #6e7378;
+  --accent: #8a6600;
+  --accent-hover: #5f4700;
+  --accent-dim: #fff1bf;
+  --accent-text: #694d00;
+  --up: #176740;
+  --up-dim: #deeee5;
+  --down: #9c3831;
+  --down-dim: #f6e1df;
+  --warn: #694d00;
+  --warn-dim: #fff1bf;
+  --series-b: #475b75;
+  --focus: #694d00;
+  --ring: #694d00;
   color-scheme: light;
 }
-
 *,
-*::before,
+*:before,
 *::after {
   box-sizing: border-box;
 }
@@ -83,8 +77,8 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 #root {
@@ -173,7 +167,7 @@ th.n {
   top: -40px;
   z-index: 100;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   padding: 6px 10px;
   border-radius: var(--r);
 }
@@ -477,11 +471,11 @@ th.n {
   min-width: 0;
 }
 .content {
-  padding: 10px;
+  padding: 32px 40px;
   display: grid;
-  gap: 10px;
+  gap: 24px;
   align-content: start;
-  max-width: 1500px;
+  max-width: 1600px;
 }
 
 .statusbar {
@@ -526,11 +520,11 @@ th.n {
   flex-wrap: wrap;
 }
 .page-head h1 {
-  font-size: 15px;
+  font-size: 28px;
 }
 .page-head p {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 14px;
   margin-top: 2px;
   max-width: 980px;
 }
@@ -558,51 +552,61 @@ th.n {
 
 /* ---------- panels ---------- */
 .panel {
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow);
-  padding: 10px 12px 12px;
   min-width: 0;
+  padding: 16px 0 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
 }
+
 .panel.flush {
-  padding: 0;
+  padding: 16px 0 0;
 }
+
 .panel-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 6px;
-  min-height: 20px;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-height: 24px;
+  margin-bottom: 12px;
 }
+
 .panel.flush .panel-head {
-  padding: 10px 12px 0;
+  padding: 0;
 }
+
 .section {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--text);
+  font-size: 14px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0;
+  text-transform: none;
 }
+
 .panel-note {
   color: var(--muted);
-  font-size: 12px;
-  margin: -2px 0 8px;
+  font-size: 13px;
+  margin: 0 0 12px;
 }
+
 .panel.flush .panel-note {
-  padding: 0 12px;
+  padding: 0;
 }
+
 .panel-foot {
   color: var(--muted);
-  font-size: 11.5px;
-  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 12px;
 }
+
 .panel.flush .panel-foot {
-  padding: 0 12px 10px;
-}
-.grid {
+  padding: 0;
+}.grid {
   display: grid;
   gap: 10px;
   min-width: 0;
@@ -722,7 +726,7 @@ th.n {
 .btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn.primary:hover {
   background: var(--accent-hover);
